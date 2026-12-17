@@ -1,0 +1,13 @@
+Thumbs.db
+Desktop.ini
+desktop.ini
+.DS_Store
+*.bak
+*.tmp
+*.zip
+*.log
+CuongTQ-backup-*
+CuongTQ-uninstall-backup-*
+_recall-cache.json
+_conv-meta-cache.json
+cuongtq-settings.json
