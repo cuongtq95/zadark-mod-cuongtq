@@ -739,7 +739,8 @@ html[data-zadark-theme=light] .zdc-recalled-badge {
   transition: opacity 0.15s ease;
 }
 
-.zdc-recalled-media:hover .zdc-recalled-media-hint {
+.zdc-recalled-media:hover .zdc-recalled-media-hint,
+.zdc-recalled-media .zdc-recalled-video-fallback + .zdc-recalled-media-hint {
   opacity: 1;
 }
 

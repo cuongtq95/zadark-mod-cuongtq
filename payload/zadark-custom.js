@@ -105,7 +105,7 @@
 
   function isPhotoMsgType(type) {
     const t = String(type || '').toLowerCase();
-    return Number(type) === 2 || Number(type) === 2503 || t === 'image' || t === 'chat.photo' || t === 'photo';
+    return Number(type) === 2 || Number(type) === 11 || Number(type) === 2503 || t === 'image' || t === 'chat.photo' || t === 'photo';
   }
 
   function isVideoMsgType(type) {
@@ -234,18 +234,94 @@
 
   function isRecalledReactMessage(reactMsg) {
     if (!reactMsg || typeof reactMsg !== 'object') return false;
+    const numType = Number(reactMsg.msgType);
     return (
-      Number(reactMsg.msgType) === 36 ||
+      numType === 20 ||
+      numType === 36 ||
+      numType === -27 ||
       reactMsg.msgType === 'chat.undo' ||
       reactMsg.originMsgType === 'chat.undo' ||
       reactMsg.msgType === 'chat.delete.everyone'
     );
   }
 
+  function isJxlUrl(url) {
+    return /\.jxl(\?|$)|jxlstatus=/i.test(String(url || ''));
+  }
+
+  function toLocalFileUrl(raw) {
+    if (typeof raw !== 'string') return '';
+    const s = raw.trim();
+    if (!s) return '';
+    if (/^(https?:|data:|blob:|file:|zfile:)/i.test(s)) return s;
+    if (/^[a-zA-Z]:[\\/]/.test(s)) {
+      const normalized = s.replace(/\\/g, '/');
+      const encoded = normalized
+        .split('/')
+        .map((seg, idx) => (idx === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+        .join('/');
+      return `file:///${encoded}`;
+    }
+    return '';
+  }
+
+  function isDisplayableImageUrl(url) {
+    if (typeof url !== 'string') return false;
+    const u = url.trim();
+    if (!u || isJxlUrl(u)) return false;
+    if (!/^(https?:|data:image\/|file:|zfile:|blob:)/i.test(u)) return false;
+    if (/\.(pptx?|docx?|xlsx?|pdf|zip|rar|7z|txt|csv|mp4|mov|webm|mp3|wav|m4a)(\?|$)/i.test(u)) return false;
+    return true;
+  }
+
+  function extractVideoCandidateUrls(reactMsg, cleanEntries, videoEl) {
+    const raw = [];
+    if (reactMsg && typeof reactMsg === 'object') {
+      const msg = reactMsg.message && typeof reactMsg.message === 'object' ? reactMsg.message : null;
+      if (msg) {
+        raw.push(msg.oriUrl, msg.normalUrl, msg.hdUrl, msg.href);
+      }
+      raw.push(reactMsg.oriUrl, reactMsg.normalUrl, reactMsg.hdUrl, reactMsg.href);
+    }
+    if (Array.isArray(cleanEntries)) {
+      for (const e of cleanEntries) {
+        if (!e || typeof e.url !== 'string') continue;
+        const u = e.url.trim();
+        const k = (e.key || '').toLowerCase();
+        if (
+          /\.(mp4|mov|webm)(\?|$)/i.test(u) ||
+          /^(file:|zfile:|[a-zA-Z]:[\\/])/i.test(u) ||
+          /dlmd\.me|mdchat\.me|zvc/i.test(u) ||
+          /ori|video|href|normal|hd/i.test(k)
+        ) {
+          raw.push(u);
+        }
+      }
+    }
+    if (videoEl) {
+      const domVideoSrc = videoEl.currentSrc || videoEl.src || videoEl.querySelector('source[src]')?.src || '';
+      if (domVideoSrc) raw.push(domVideoSrc);
+    }
+    const out = [];
+    const seen = new Set();
+    for (const item of raw) {
+      if (typeof item !== 'string') continue;
+      const u = item.trim();
+      if (!u || seen.has(u)) continue;
+      if (/zalo-avatar|emoji|sticker|zadark-reaction/i.test(u)) continue;
+      if (/\.(jpe?g|png|webp|gif|jxl)(\?|$)|jxlstatus=/i.test(u)) continue;
+      if (!/^(https?:|file:|zfile:|blob:|[a-zA-Z]:[\\/])/i.test(u)) continue;
+      seen.add(u);
+      out.push(u);
+    }
+    return out;
+  }
+
   function collectMessageLookupKeys(reactMsg, domId, fallbackId) {
     const raw = [];
     if (reactMsg && typeof reactMsg === 'object') {
       raw.push(reactMsg.msgId, reactMsg.globalMsgId, reactMsg.cliMsgId);
+      if (reactMsg.cliMsgId) raw.push(`bb_msg_id_${reactMsg.cliMsgId}`);
     }
     if (domId) {
       raw.push(domId);
@@ -339,7 +415,12 @@
         pickScrollableElement,
         isRecalledText,
         isRecalledReactMessage,
+        isPhotoMsgType,
         isVideoMsgType,
+        isJxlUrl,
+        toLocalFileUrl,
+        isDisplayableImageUrl,
+        extractVideoCandidateUrls,
         sanitizeRecallContent,
         collectMessageLookupKeys,
         findNotificationFallback
@@ -391,6 +472,8 @@
         if (action === 'save-media-report') return ipcRenderer.invoke('@ZaDarkCustom:BACKUP_SAVE_MEDIA_REPORT', payload);
         if (action === 'save-links') return ipcRenderer.invoke('@ZaDarkCustom:BACKUP_SAVE_LINKS', payload);
         if (action === 'save-recall-cache') return ipcRenderer.invoke('@ZaDarkCustom:SAVE_RECALL_CACHE', payload);
+        if (action === 'save-recall-media') return ipcRenderer.invoke('@ZaDarkCustom:CACHE_RECALL_MEDIA', payload);
+        if (action === 'open-local-file') return ipcRenderer.invoke('@ZaDarkCustom:OPEN_LOCAL_FILE', payload);
         if (action === 'read-recall-cache') return ipcRenderer.invoke('@ZaDarkCustom:READ_RECALL_CACHE', payload);
         if (action === 'save-conv-meta') return ipcRenderer.invoke('@ZaDarkCustom:SAVE_CONV_META', payload);
         if (action === 'read-backup-folder') return ipcRenderer.invoke('@ZaDarkCustom:GET_BACKUP_FOLDER');
@@ -945,12 +1028,15 @@
 
   const recallEntriesById = new Map();
   const recallCacheByKey = new Map();
+  const recallMediaJobs = new Set();
   let recentNotifications = [];
   const loadedRecallConvs = new Set();
   const pendingRecallSave = new Map();
   let recallLocalSaveTimer = null;
   let recallMainSaveTimer = null;
   let recallScanTimer = null;
+  let recallThrottleTimer = null;
+  let lastRecallScanAt = 0;
 
   function captureRecallImageThumbnail(imgEl) {
     if (!imgEl || !imgEl.complete || !(imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0)) return '';
@@ -1017,8 +1103,13 @@
     const type = record.type || 'text';
     const cleanContent = sanitizeRecallContent(record.content, type, record.sender);
     const hasMediaData = typeof record.mediaDataUrl === 'string' && /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i.test(record.mediaDataUrl);
-    const hasVideo = Boolean((typeof record.videoUrl === 'string' && record.videoUrl.trim()) || isVideoMsgType(type));
-    if (!cleanContent && !hasMediaData && !hasVideo) return false;
+    const hasVideo = Boolean(
+      (typeof record.videoUrl === 'string' && record.videoUrl.trim()) ||
+      (typeof record.localVideoPath === 'string' && record.localVideoPath.trim()) ||
+      isVideoMsgType(type)
+    );
+    const hasLocalImg = typeof record.localMediaPath === 'string' && Boolean(record.localMediaPath.trim());
+    if (!cleanContent && !hasMediaData && !hasVideo && !hasLocalImg) return false;
     const finalContent = cleanContent || (hasVideo ? '[Video]' : '[Hình ảnh]');
     const id = String(record.id || record.domId || '');
     if (!id) return false;
@@ -1027,12 +1118,25 @@
       record.domId,
       ...(Array.isArray(record.keys) ? record.keys : [])
     ].filter(Boolean).map(String)));
-    const prev = recallEntriesById.get(id);
+    let prev = recallEntriesById.get(id);
+    if (!prev) {
+      for (const k of keys) {
+        const hit = recallCacheByKey.get(k);
+        if (hit) {
+          prev = hit;
+          break;
+        }
+      }
+    }
     const mergedKeys = Array.from(new Set([...(prev?.keys || []), ...keys]));
     const nextMediaDataUrl = hasMediaData ? record.mediaDataUrl : (prev?.mediaDataUrl || '');
     const nextVideoUrl = (typeof record.videoUrl === 'string' && record.videoUrl.trim())
       ? record.videoUrl.trim()
       : (prev?.videoUrl || '');
+    const nextLocalMediaPath = hasLocalImg ? record.localMediaPath.trim() : (prev?.localMediaPath || '');
+    const nextLocalVideoPath = (typeof record.localVideoPath === 'string' && record.localVideoPath.trim())
+      ? record.localVideoPath.trim()
+      : (prev?.localVideoPath || '');
     const next = {
       id,
       keys: mergedKeys,
@@ -1047,16 +1151,24 @@
       ...(record.fileName || prev?.fileName ? { fileName: record.fileName || prev?.fileName } : {}),
       ...(record.mediaUrl || prev?.mediaUrl ? { mediaUrl: record.mediaUrl || prev?.mediaUrl } : {}),
       ...(nextVideoUrl ? { videoUrl: nextVideoUrl } : {}),
+      ...(nextLocalMediaPath ? { localMediaPath: nextLocalMediaPath } : {}),
+      ...(nextLocalVideoPath ? { localVideoPath: nextLocalVideoPath } : {}),
       ...(nextMediaDataUrl ? { mediaDataUrl: nextMediaDataUrl } : {}),
       savedAt: Number(record.savedAt) || Number(prev?.savedAt) || Date.now()
     };
     const changed = !prev ||
+      prev.id !== next.id ||
       prev.content !== next.content ||
       prev.mediaUrl !== next.mediaUrl ||
       prev.videoUrl !== next.videoUrl ||
+      prev.localMediaPath !== next.localMediaPath ||
+      prev.localVideoPath !== next.localVideoPath ||
       prev.mediaDataUrl !== next.mediaDataUrl ||
       prev.fileName !== next.fileName ||
       prev.keys.length !== next.keys.length;
+    if (prev && prev.id !== id) {
+      recallEntriesById.delete(prev.id);
+    }
     recallEntriesById.set(id, next);
     for (const k of mergedKeys) recallCacheByKey.set(k, next);
     return changed;
@@ -1065,7 +1177,7 @@
   function lookupRecallRecord(keys) {
     for (const key of keys || []) {
       const hit = recallCacheByKey.get(String(key));
-      if (hit && (hit.mediaDataUrl || (hit.content && !isRecalledText(hit.content)))) return hit;
+      if (hit && (hit.mediaDataUrl || hit.localMediaPath || hit.localVideoPath || (hit.content && !isRecalledText(hit.content)))) return hit;
     }
     return null;
   }
@@ -1110,9 +1222,9 @@
     if (!record) return;
     pendingRecallSave.set(record.id, record);
     clearTimeout(recallLocalSaveTimer);
-    recallLocalSaveTimer = setTimeout(persistLocalRecallCache, 800);
+    recallLocalSaveTimer = setTimeout(persistLocalRecallCache, 250);
     clearTimeout(recallMainSaveTimer);
-    recallMainSaveTimer = setTimeout(flushMainRecallSave, 2500);
+    recallMainSaveTimer = setTimeout(flushMainRecallSave, 600);
   }
 
   function ensureRecallHistoryLoaded(convName, convId) {
@@ -1142,9 +1254,18 @@
       });
   }
 
-  function openRecalledMediaViewer({ kind = 'image', primarySrc = '', hdSrc = '', videoSrc = '', sender = '', time = '', fileName = '' } = {}) {
+  function openRecalledMediaViewer({ kind = 'image', primarySrc = '', hdSrc = '', videoSrc = '', localMediaPath = '', localVideoPath = '', videoFallbacks = [], sender = '', time = '', fileName = '' } = {}) {
     const isVideo = kind === 'video';
-    if (!primarySrc && !hdSrc && !videoSrc) return;
+    const localVideoUrl = toLocalFileUrl(localVideoPath);
+    const localImgUrl = toLocalFileUrl(localMediaPath);
+    const videoCandidates = isVideo
+      ? Array.from(new Set([localVideoUrl, toLocalFileUrl(videoSrc), ...(Array.isArray(videoFallbacks) ? videoFallbacks : []).map(toLocalFileUrl)].filter(Boolean)))
+      : [];
+    const imgCandidates = !isVideo
+      ? Array.from(new Set([primarySrc, localImgUrl, (!isJxlUrl(hdSrc) ? toLocalFileUrl(hdSrc) : '')].filter(Boolean)))
+      : [];
+    if (isVideo && !primarySrc && videoCandidates.length === 0) return;
+    if (!isVideo && imgCandidates.length === 0 && !isJxlUrl(hdSrc)) return;
     const prevBackdrop = document.getElementById('zdc-img-viewer-backdrop');
     if (prevBackdrop) prevBackdrop.remove();
 
@@ -1160,6 +1281,8 @@
     const iconReset = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V5h4"/><path d="M20 9V5h-4"/><path d="M4 15v4h4"/><path d="M20 15v4h-4"/></svg>';
     const iconCopy = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
     const iconDownload = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
+    const iconOpenExternal = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>';
+    const openableLocalPath = isVideo ? localVideoPath : localMediaPath;
 
     backdrop.innerHTML = `
       <div class="zdc-viewer-top">
@@ -1185,6 +1308,7 @@
           `}
         </div>
         <div class="zdc-viewer-right-tools">
+          ${openableLocalPath ? `<button type="button" class="zdc-viewer-icon-btn" id="zdc-viewer-open-local" title="Mở bằng ứng dụng trên máy">${iconOpenExternal}</button>` : ''}
           ${isVideo ? '' : `<button type="button" class="zdc-viewer-icon-btn" id="zdc-viewer-copy" title="Sao chép ảnh">${iconCopy}</button>`}
           <button type="button" class="zdc-viewer-icon-btn" id="zdc-viewer-download" title="Tải về máy">${iconDownload}</button>
         </div>
@@ -1282,41 +1406,63 @@
         videoWrap.innerHTML = '';
         const box = document.createElement('div');
         box.className = 'zdc-viewer-video-fallback';
-        if (primarySrc) {
+        if (primarySrc || localImgUrl) {
           const thumb = document.createElement('img');
-          thumb.src = primarySrc;
+          thumb.src = primarySrc || localImgUrl;
           thumb.alt = 'Ảnh xem trước video đã thu hồi';
           box.appendChild(thumb);
         }
         const msg = document.createElement('div');
         msg.className = 'zdc-viewer-video-notice';
-        msg.textContent = videoSrc
-          ? 'Video gốc không còn khả dụng trên máy chủ Zalo — đang hiển thị ảnh xem trước đã lưu.'
+        msg.textContent = videoCandidates.length > 0
+          ? 'Video không phát trực tiếp được trong khung xem — đang hiển thị ảnh xem trước đã lưu.'
           : 'Đang hiển thị ảnh xem trước của video đã thu hồi.';
         box.appendChild(msg);
         videoWrap.appendChild(box);
       };
 
-      if (videoSrc) {
+      if (videoCandidates.length > 0) {
+        let candIdx = 0;
         const videoEl = document.createElement('video');
         videoEl.className = 'zdc-viewer-video';
         videoEl.controls = true;
         videoEl.autoplay = true;
         videoEl.playsInline = true;
-        if (primarySrc) videoEl.poster = primarySrc;
-        const sourceEl = document.createElement('source');
-        sourceEl.src = videoSrc;
-        videoEl.appendChild(sourceEl);
-        videoEl.addEventListener('error', renderVideoFallback, { once: true });
-        sourceEl.addEventListener('error', renderVideoFallback, { once: true });
+        if (primarySrc || localImgUrl) videoEl.poster = primarySrc || localImgUrl;
+        const tryNextVideo = () => {
+          if (!backdrop.isConnected) return;
+          if (candIdx >= videoCandidates.length) {
+            renderVideoFallback();
+            return;
+          }
+          videoEl.src = videoCandidates[candIdx++];
+          try { videoEl.load(); } catch (_) {}
+        };
+        videoEl.addEventListener('error', tryNextVideo);
         videoWrap.appendChild(videoEl);
+        tryNextVideo();
       } else {
         renderVideoFallback();
       }
     } else {
       img = backdrop.querySelector('#zdc-viewer-img');
-      img.src = primarySrc || hdSrc;
-      if (
+      let imgIdx = 0;
+      const tryNextImage = () => {
+        if (!backdrop.isConnected || !img) return;
+        if (imgIdx < imgCandidates.length) {
+          img.src = imgCandidates[imgIdx++];
+        }
+      };
+      img.addEventListener('error', tryNextImage);
+      if (imgCandidates.length > 0) {
+        tryNextImage();
+      }
+      if (hdSrc && isJxlUrl(hdSrc)) {
+        decodeImageToJpegDataUrl(hdSrc).then((decoded) => {
+          if (!backdrop.isConnected || !decoded?.dataUrl) return;
+          img.src = decoded.dataUrl;
+        }).catch(() => {});
+      } else if (
         hdSrc &&
         hdSrc !== primarySrc &&
         /^(https?:|file:|zfile:)/i.test(hdSrc) &&
@@ -1325,7 +1471,7 @@
         const hdLoader = new Image();
         hdLoader.onload = () => {
           if (!backdrop.isConnected) return;
-          if (hdLoader.naturalWidth > 0 && (hdLoader.naturalWidth > (img.naturalWidth || 0) || !primarySrc)) {
+          if (hdLoader.naturalWidth > 0 && (hdLoader.naturalWidth > (img.naturalWidth || 0) || !img.getAttribute('src'))) {
             img.src = hdSrc;
           }
         };
@@ -1402,6 +1548,12 @@
       backdrop.addEventListener('mouseleave', onMouseUp);
     }
 
+    const openLocalBtn = backdrop.querySelector('#zdc-viewer-open-local');
+    if (openLocalBtn && openableLocalPath) {
+      openLocalBtn.addEventListener('click', () => {
+        sendToMain('open-local-file', { filePath: openableLocalPath }).catch(() => {});
+      });
+    }
     backdrop.querySelector('#zdc-viewer-close').addEventListener('click', closeViewer);
     backdrop.querySelector('#zdc-viewer-download').addEventListener('click', () => {
       const triggerDownload = (href, name) => {
@@ -1413,15 +1565,16 @@
         a.remove();
       };
       if (isVideo) {
-        if (videoSrc && !videoFailed) {
+        const activeVideoHref = videoCandidates[0] || toLocalFileUrl(videoSrc);
+        if (activeVideoHref && !videoFailed) {
           const vName = (fileName && /\.(mp4|mov|webm)$/i.test(fileName))
             ? fileName
             : `video-da-thu-hoi-${Date.now()}.mp4`;
-          triggerDownload(videoSrc, vName);
+          triggerDownload(activeVideoHref, vName);
           return;
         }
-        if (primarySrc) {
-          triggerDownload(primarySrc, `video-xem-truoc-${Date.now()}.jpg`);
+        if (primarySrc || localImgUrl) {
+          triggerDownload(primarySrc || localImgUrl, `video-xem-truoc-${Date.now()}.jpg`);
         }
         return;
       }
@@ -1443,7 +1596,7 @@
           return;
         }
       } catch (_) {}
-      if (primarySrc) triggerDownload(primarySrc, safeBase);
+      if (localImgUrl || primarySrc) triggerDownload(localImgUrl || primarySrc, safeBase);
     });
 
     stage.addEventListener('click', (e) => {
@@ -1451,14 +1604,124 @@
     });
   }
 
+  function ensureRecallJxlDecoded(record) {
+    if (!record || !record.id || !isJxlUrl(record.mediaUrl) || record.mediaDataUrl) return;
+    const jobKey = `jxl|${record.id}`;
+    if (recallMediaJobs.has(jobKey)) return;
+    recallMediaJobs.add(jobKey);
+    decodeImageToJpegDataUrl(record.mediaUrl)
+      .then((decoded) => {
+        if (!decoded?.dataUrl) return;
+        const current = recallEntriesById.get(record.id) || record;
+        if (indexRecallRecord({ ...current, mediaDataUrl: decoded.dataUrl })) {
+          scheduleRecallPersist(recallEntriesById.get(record.id));
+          scanAndDecorateRecalledMessages();
+        }
+      })
+      .catch(() => {})
+      .finally(() => recallMediaJobs.delete(jobKey));
+  }
+
+  function ensureRecallPhotoCached(primaryId, keys, { mediaUrl = '', fallbackUrls = [] } = {}) {
+    if (!primaryId) return;
+    const jobKey = `img|${primaryId}`;
+    if (recallMediaJobs.has(jobKey)) return;
+    recallMediaJobs.add(jobKey);
+    const finish = () => recallMediaJobs.delete(jobKey);
+    if (isJxlUrl(mediaUrl)) {
+      decodeImageToJpegDataUrl(mediaUrl)
+        .then((decoded) => {
+          if (decoded?.dataUrl) {
+            const cur = recallEntriesById.get(primaryId);
+            if (cur && indexRecallRecord({ ...cur, mediaDataUrl: decoded.dataUrl })) {
+              scheduleRecallPersist(recallEntriesById.get(primaryId));
+            }
+            return;
+          }
+          return sendToMain('save-recall-media', {
+            id: primaryId, keys, kind: 'image', url: mediaUrl, fallbackUrls
+          }).then((res) => {
+            if (!res?.saved) return;
+            const cur = recallEntriesById.get(primaryId);
+            if (cur && indexRecallRecord({
+              ...cur,
+              ...(res.localMediaPath ? { localMediaPath: res.localMediaPath } : {}),
+              ...(res.dataUrl && !cur.mediaDataUrl ? { mediaDataUrl: res.dataUrl } : {})
+            })) {
+              scheduleRecallPersist(recallEntriesById.get(primaryId));
+            }
+          });
+        })
+        .catch(() => {})
+        .finally(finish);
+      return;
+    }
+    if (!mediaUrl && (!fallbackUrls || fallbackUrls.length === 0)) {
+      finish();
+      return;
+    }
+    sendToMain('save-recall-media', {
+      id: primaryId, keys, kind: 'image', url: mediaUrl, fallbackUrls
+    })
+      .then((res) => {
+        if (!res?.saved) return;
+        const cur = recallEntriesById.get(primaryId);
+        if (cur && indexRecallRecord({
+          ...cur,
+          ...(res.localMediaPath ? { localMediaPath: res.localMediaPath } : {}),
+          ...(res.dataUrl && !cur.mediaDataUrl ? { mediaDataUrl: res.dataUrl } : {})
+        })) {
+          scheduleRecallPersist(recallEntriesById.get(primaryId));
+        }
+      })
+      .catch(() => {})
+      .finally(finish);
+  }
+
+  function ensureRecallVideoCached(primaryId, keys, { videoUrl = '', fallbackUrls = [], posterUrl = '' } = {}) {
+    if (!primaryId || (!videoUrl && (!fallbackUrls || fallbackUrls.length === 0))) return;
+    const jobKey = `vid|${primaryId}`;
+    if (recallMediaJobs.has(jobKey)) return;
+    recallMediaJobs.add(jobKey);
+    sendToMain('save-recall-media', {
+      id: primaryId, keys, kind: 'video', url: videoUrl, fallbackUrls, posterUrl
+    })
+      .then((res) => {
+        if (!res?.saved) return;
+        const cur = recallEntriesById.get(primaryId);
+        if (cur && indexRecallRecord({
+          ...cur,
+          ...(res.localVideoPath ? { localVideoPath: res.localVideoPath } : {}),
+          ...(res.localMediaPath ? { localMediaPath: res.localMediaPath } : {}),
+          ...(res.dataUrl && !cur.mediaDataUrl ? { mediaDataUrl: res.dataUrl } : {})
+        })) {
+          scheduleRecallPersist(recallEntriesById.get(primaryId));
+        }
+      })
+      .catch(() => {})
+      .finally(() => recallMediaJobs.delete(jobKey));
+  }
+
   function renderRecalledBox(hostEl, record) {
     const cleanText = sanitizeRecallContent(record.content, record.type, record.sender);
-    const displayImgSrc = record.mediaDataUrl || (!/\.(mp4|mov|webm)(\?|$)/i.test(record.mediaUrl || '') ? record.mediaUrl : '') || '';
-    const hasImg = Boolean(displayImgSrc && /^(https?:|data:image\/)/i.test(displayImgSrc) &&
-      !/\.(pptx?|docx?|xlsx?|pdf|zip|rar|7z|txt|csv|mp4|mp3)(\?|$)/i.test(displayImgSrc));
-    const resolvedVideoSrc = record.videoUrl || (/\.(mp4|mov|webm)(\?|$)/i.test(record.mediaUrl || '') ? record.mediaUrl : '');
+    const localImgUrl = toLocalFileUrl(record.localMediaPath || '');
+    const remoteImgUrl = !isVideoMsgType(record.type) && isDisplayableImageUrl(record.mediaUrl)
+      ? toLocalFileUrl(record.mediaUrl)
+      : '';
+    const displayImgSrc = record.mediaDataUrl || localImgUrl || remoteImgUrl || '';
+    const hasImg = Boolean(displayImgSrc && isDisplayableImageUrl(displayImgSrc));
+    const localVideoUrl = toLocalFileUrl(record.localVideoPath || '');
+    const remoteVideoUrl = toLocalFileUrl(record.videoUrl || '') ||
+      (isVideoMsgType(record.type) && record.mediaUrl && !isDisplayableImageUrl(record.mediaUrl) && !isJxlUrl(record.mediaUrl)
+        ? toLocalFileUrl(record.mediaUrl)
+        : '');
+    const resolvedVideoSrc = localVideoUrl || remoteVideoUrl;
     const isVideo = isVideoMsgType(record.type) || Boolean(resolvedVideoSrc);
-    if (!cleanText && !hasImg && !isVideo) return;
+    const isPhoto = isPhotoMsgType(record.type) || hasImg;
+    if (!hasImg && isPhotoMsgType(record.type) && isJxlUrl(record.mediaUrl)) {
+      ensureRecallJxlDecoded(record);
+    }
+    if (!cleanText && !hasImg && !isVideo && !isPhoto) return;
 
     const signature = `${record.id}|${cleanText}|${displayImgSrc.slice(0, 64)}|${displayImgSrc.length}|${resolvedVideoSrc.slice(0, 64)}|${isVideo ? 1 : 0}|${record.source || ''}`;
     const existing = hostEl.querySelector(':scope > .zdc-recalled-box');
@@ -1506,6 +1769,8 @@
         img.addEventListener('error', () => {
           if (record.mediaDataUrl && img.src !== record.mediaDataUrl) {
             img.src = record.mediaDataUrl;
+          } else if (localImgUrl && img.src !== localImgUrl) {
+            img.src = localImgUrl;
           } else {
             img.remove();
             const fallback = document.createElement('div');
@@ -1534,34 +1799,52 @@
           kind: 'video',
           primarySrc: displayImgSrc,
           videoSrc: resolvedVideoSrc,
+          localMediaPath: record.localMediaPath || '',
+          localVideoPath: record.localVideoPath || '',
+          videoFallbacks: [record.videoUrl, record.mediaUrl].filter(Boolean),
           sender: record.sender || '',
           time: record.time || '',
           fileName: record.fileName || ''
         });
       });
       box.appendChild(mediaWrap);
-    } else if (hasImg) {
+    } else if (hasImg || (isPhoto && (record.localMediaPath || record.mediaUrl))) {
       const mediaWrap = document.createElement('div');
       mediaWrap.className = 'zdc-recalled-media';
-      const img = document.createElement('img');
-      img.src = displayImgSrc;
-      img.alt = 'Ảnh đã thu hồi';
-      img.title = 'Nhấn để xem ảnh';
-      img.loading = 'lazy';
-      img.addEventListener('error', () => {
-        if (record.mediaDataUrl && img.src !== record.mediaDataUrl) {
-          img.src = record.mediaDataUrl;
-        } else {
-          mediaWrap.remove();
-        }
-      });
+      let currentImgSrc = displayImgSrc;
+      if (hasImg) {
+        const img = document.createElement('img');
+        img.src = displayImgSrc;
+        img.alt = 'Ảnh đã thu hồi';
+        img.title = 'Nhấn để xem ảnh';
+        img.loading = 'lazy';
+        img.addEventListener('error', () => {
+          if (record.mediaDataUrl && img.src !== record.mediaDataUrl) {
+            img.src = record.mediaDataUrl;
+          } else if (localImgUrl && img.src !== localImgUrl) {
+            img.src = localImgUrl;
+          } else if (isJxlUrl(record.mediaUrl)) {
+            ensureRecallJxlDecoded(record);
+          } else {
+            img.remove();
+          }
+        });
+        currentImgSrc = img.currentSrc || displayImgSrc;
+        mediaWrap.appendChild(img);
+      } else {
+        const fallback = document.createElement('div');
+        fallback.className = 'zdc-recalled-video-fallback';
+        mediaWrap.appendChild(fallback);
+      }
       mediaWrap.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
+        const renderedImg = mediaWrap.querySelector('img');
         openRecalledMediaViewer({
           kind: 'image',
-          primarySrc: img.currentSrc || displayImgSrc,
+          primarySrc: renderedImg?.currentSrc || currentImgSrc,
           hdSrc: record.mediaUrl || '',
+          localMediaPath: record.localMediaPath || '',
           sender: record.sender || '',
           time: record.time || '',
           fileName: record.fileName || ''
@@ -1570,7 +1853,6 @@
       const hint = document.createElement('span');
       hint.className = 'zdc-recalled-media-hint';
       hint.textContent = 'Xem ảnh';
-      mediaWrap.appendChild(img);
       mediaWrap.appendChild(hint);
       box.appendChild(mediaWrap);
     }
@@ -1694,22 +1976,26 @@
       let mediaUrl = '';
       let videoUrl = '';
       let posterUrl = '';
+      let photoFallbacks = [];
+      let videoFallbacks = [];
       if (reactMsg) {
         const foundEntries = [];
         collectUrlsFromObject(reactMsg, foundEntries, 0, '');
         const cleanEntries = foundEntries.filter(e => !/zalo-avatar|emoji|sticker|zadark-reaction/i.test(e.url));
-        mediaUrl = pickBestUrl(cleanEntries) || '';
+        const rankedPhotoUrls = rankUrls(cleanEntries);
+        mediaUrl = rankedPhotoUrls[0] || '';
+        photoFallbacks = rankedPhotoUrls.slice(1);
         if (isVideoMsg) {
-          const videoEntry = cleanEntries.find(e =>
-            /\.(mp4|mov|webm)(\?|$)/i.test(e.url) || /^(file:|zfile:|[a-zA-Z]:[\\/])/i.test(e.url)
-          ) || cleanEntries.find(e => /video|href|normal|hd/i.test(e.key || ''));
-          videoUrl = videoEntry ? videoEntry.url : '';
+          const videoElForUrls = video ? (video.tagName === 'VIDEO' ? video : video.querySelector('video')) : null;
+          const videoCandidates = extractVideoCandidateUrls(reactMsg, cleanEntries, videoElForUrls);
+          videoUrl = videoCandidates[0] || '';
+          videoFallbacks = videoCandidates.slice(1);
           posterUrl = reactMsg.message?.thumbUrl || reactMsg.thumbUrl || reactMsg.thumb || reactMsg.message?.thumb || '';
           if (typeof posterUrl !== 'string' || /zalo-avatar|emoji|sticker/i.test(posterUrl)) posterUrl = '';
         }
         if (!mediaUrl) {
           const fallbackThumb = reactMsg.thumb || reactMsg.message?.thumb || reactMsg.href || reactMsg.message?.href || '';
-          if (typeof fallbackThumb === 'string' && /^(https?:|data:image\/)/i.test(fallbackThumb) &&
+          if (typeof fallbackThumb === 'string' && /^(https?:|data:image\/|file:)/i.test(fallbackThumb) &&
               !/zalo-avatar|emoji|sticker|zadark-reaction/i.test(fallbackThumb)) {
             mediaUrl = fallbackThumb;
           }
@@ -1717,20 +2003,44 @@
       }
 
       const primaryId = String(msgId || lookupKeys[0]);
+      const existingCached = lookupRecallRecord(lookupKeys);
       let imgNode = null;
-      if (image) {
-        imgNode = image.tagName === 'IMG' ? image : image.querySelector('img[src]');
+      if (isPhotoMsg) {
+        if (image) {
+          imgNode = image.tagName === 'IMG' ? image : image.querySelector('img[src]');
+        }
+        if (!imgNode) {
+          imgNode = Array.from(el.querySelectorAll('img[src]')).find(img =>
+            !img.closest(skipMediaSel) && ((img.naturalWidth || img.width || 0) >= 60)
+          ) || null;
+        }
         if (imgNode && !mediaUrl && imgNode.src && !/zalo-avatar|emoji|sticker|zadark-reaction/i.test(imgNode.src)) {
           mediaUrl = imgNode.currentSrc || imgNode.src;
         }
+        if (!mediaUrl) {
+          const bgEl = el.querySelector('.chat-message-picture__photo, .card--picture [style*="background-image"], .card--photo [style*="background-image"]');
+          const bgMatch = bgEl ? (getComputedStyle(bgEl).backgroundImage || '').match(/url\(["']?([^"')]+)["']?\)/i) : null;
+          if (bgMatch && bgMatch[1] && !/zalo-avatar|emoji|sticker/i.test(bgMatch[1])) {
+            mediaUrl = bgMatch[1];
+          }
+        }
       }
       let mediaDataUrl = '';
-      if (isPhotoMsg && imgNode && !fileName) {
-        if (imgNode.complete && imgNode.naturalWidth > 0) {
+      if (isPhotoMsg && !fileName) {
+        if (imgNode && imgNode.complete && imgNode.naturalWidth > 0) {
           mediaDataUrl = captureRecallImageThumbnail(imgNode);
-        } else if (!imgNode.dataset?.zdcRecallLoadHooked) {
+        } else if (imgNode && !imgNode.dataset?.zdcRecallLoadHooked) {
           try { imgNode.dataset.zdcRecallLoadHooked = '1'; } catch (_) {}
           imgNode.addEventListener('load', scheduleRecallScan, { once: true });
+        }
+        if (!mediaDataUrl) {
+          const canvasNode = el.querySelector('.chat-message-picture canvas, .card--picture canvas, .card--photo canvas');
+          if (canvasNode && canvasNode.width >= 60 && canvasNode.height >= 60) {
+            try {
+              const cUrl = canvasNode.toDataURL('image/jpeg', 0.8);
+              if (/^data:image\/jpeg;base64,/i.test(cUrl) && cUrl.length <= 240000) mediaDataUrl = cUrl;
+            } catch (_) {}
+          }
         }
       } else if (isVideoMsg && !fileName) {
         const videoEl = video ? (video.tagName === 'VIDEO' ? video : video.querySelector('video')) : null;
@@ -1738,12 +2048,16 @@
           const domVideoSrc = videoEl.currentSrc || videoEl.src || videoEl.querySelector('source[src]')?.src || '';
           if (!videoUrl && domVideoSrc) videoUrl = domVideoSrc;
           if (!posterUrl && videoEl.getAttribute('poster')) posterUrl = videoEl.getAttribute('poster');
+          if (videoEl.readyState < 2 && !videoEl.dataset?.zdcRecallLoadHooked) {
+            try { videoEl.dataset.zdcRecallLoadHooked = '1'; } catch (_) {}
+            videoEl.addEventListener('loadeddata', scheduleRecallScan, { once: true });
+          }
         }
         if (!posterUrl && video) {
           const vImg = video.querySelector('img[src]');
           if (vImg && (vImg.currentSrc || vImg.src)) posterUrl = vImg.currentSrc || vImg.src;
         }
-        if (!mediaUrl && posterUrl && /^https?:/i.test(posterUrl)) mediaUrl = posterUrl;
+        if (!mediaUrl && posterUrl && /^(https?:|file:)/i.test(posterUrl)) mediaUrl = posterUrl;
         mediaDataUrl = captureRecallVideoThumbnail(videoEl, posterUrl, (asyncThumb) => {
           const existingRec = recallEntriesById.get(primaryId);
           if (existingRec && !existingRec.mediaDataUrl && indexRecallRecord({ ...existingRec, mediaDataUrl: asyncThumb })) {
@@ -1772,12 +2086,243 @@
       if (indexRecallRecord(record)) {
         scheduleRecallPersist(recallEntriesById.get(primaryId));
       }
+      if (isPhotoMsg && !fileName && !(mediaDataUrl || existingCached?.mediaDataUrl) && !existingCached?.localMediaPath) {
+        ensureRecallPhotoCached(primaryId, lookupKeys, { mediaUrl, fallbackUrls: photoFallbacks });
+      }
+      if (isVideoMsg && !fileName && !existingCached?.localVideoPath && (videoUrl || videoFallbacks.length > 0)) {
+        ensureRecallVideoCached(primaryId, lookupKeys, { videoUrl, fallbackUrls: videoFallbacks, posterUrl });
+      }
     });
   }
 
+  function captureRawZaloMessage(rawMsg, convIdHint = '', convNameHint = '') {
+    if (!rawMsg || typeof rawMsg !== 'object' || isRecalledReactMessage(rawMsg)) return null;
+    const lookupKeys = collectMessageLookupKeys(rawMsg, '', '');
+    if (lookupKeys.length === 0) return null;
+
+    const msgType = rawMsg.msgType ?? rawMsg.type ?? 'text';
+    const isVideoMsg = isVideoMsgType(msgType);
+    const isPhotoMsg = !isVideoMsg && isPhotoMsgType(msgType);
+    const paramsObj = parseParamsSafe(rawMsg.params);
+    const contentObj = parseParamsSafe(rawMsg.content);
+    const fileName =
+      (contentObj && contentObj.title) ||
+      (paramsObj && (paramsObj.fileName || paramsObj.name)) ||
+      (isPhotoMsg || isVideoMsg ? '' : (rawMsg.title || rawMsg.fileName || ''));
+
+    let content = '';
+    if (typeof rawMsg.content === 'string' && !contentObj) {
+      content = rawMsg.content;
+    } else if ((isPhotoMsg || isVideoMsg) && rawMsg.message?.title && typeof rawMsg.message.title === 'string') {
+      content = rawMsg.message.title;
+    } else if (rawMsg.message?.description && typeof rawMsg.message.description === 'string') {
+      content = rawMsg.message.description;
+    }
+    if (isNoiseText(content) || isRecalledText(content)) content = '';
+    if (fileName) content = fileName;
+    if (!content) {
+      const t = String(msgType || '').toLowerCase();
+      content = isVideoMsg ? '[Video]' : (t === 'audio' || t === 'chat.voice' || Number(msgType) === 3) ? '[Âm thanh]' : isPhotoMsg ? '[Hình ảnh]' : '';
+    }
+
+    const fromUid = rawMsg.fromUid !== undefined && rawMsg.fromUid !== null ? String(rawMsg.fromUid) : '';
+    const sender = fromUid === '0'
+      ? 'Tôi'
+      : String(rawMsg.senderName || rawMsg.dName || rawMsg.fromDName || convNameHint || 'Người gửi').trim();
+    content = sanitizeRecallContent(content, msgType, sender);
+    if (!content && !isPhotoMsg && !isVideoMsg) return null;
+    if (!content && isVideoMsg) content = '[Video]';
+    if (!content && isPhotoMsg) content = '[Hình ảnh]';
+
+    const convId = String(
+      convIdHint ||
+      rawMsg.convId ||
+      rawMsg.conversationId ||
+      (rawMsg.toUid && String(rawMsg.toUid) !== '0' ? rawMsg.toUid : '') ||
+      ''
+    );
+    const timestamp = extractReactTimestamp(rawMsg) || Date.now();
+    const timeText = formatDateTimeVN(new Date(timestamp));
+
+    const foundEntries = [];
+    collectUrlsFromObject(rawMsg, foundEntries, 0, '');
+    const cleanEntries = foundEntries.filter(e => !/zalo-avatar|emoji|sticker|zadark-reaction/i.test(e.url));
+    const rankedPhotoUrls = rankUrls(cleanEntries);
+    let mediaUrl = rankedPhotoUrls[0] || '';
+    const photoFallbacks = rankedPhotoUrls.slice(1);
+    let videoUrl = '';
+    let videoFallbacks = [];
+    let posterUrl = '';
+    if (isVideoMsg) {
+      const videoCandidates = extractVideoCandidateUrls(rawMsg, cleanEntries, null);
+      videoUrl = videoCandidates[0] || '';
+      videoFallbacks = videoCandidates.slice(1);
+      posterUrl = rawMsg.message?.thumbUrl || rawMsg.thumbUrl || rawMsg.thumb || rawMsg.message?.thumb || '';
+      if (typeof posterUrl !== 'string' || /zalo-avatar|emoji|sticker/i.test(posterUrl)) posterUrl = '';
+      if (!mediaUrl && posterUrl && /^(https?:|file:)/i.test(posterUrl)) mediaUrl = posterUrl;
+    } else if (!mediaUrl) {
+      const fallbackThumb = rawMsg.thumb || rawMsg.message?.thumb || rawMsg.href || rawMsg.message?.href || '';
+      if (typeof fallbackThumb === 'string' && /^(https?:|data:image\/|file:)/i.test(fallbackThumb) &&
+          !/zalo-avatar|emoji|sticker|zadark-reaction/i.test(fallbackThumb)) {
+        mediaUrl = fallbackThumb;
+      }
+    }
+
+    const primaryId = String(rawMsg.msgId || rawMsg.cliMsgId || rawMsg.globalMsgId || lookupKeys[0]);
+    const existingCached = lookupRecallRecord(lookupKeys);
+    const record = {
+      id: primaryId,
+      keys: lookupKeys,
+      ...(rawMsg.cliMsgId ? { domId: `bb_msg_id_${rawMsg.cliMsgId}` } : {}),
+      ...(convNameHint && convNameHint !== 'zalo-chat' ? { convName: convNameHint } : {}),
+      ...(convId ? { convId } : {}),
+      sender,
+      time: timeText,
+      timestamp,
+      type: msgType,
+      content,
+      ...(fileName ? { fileName } : {}),
+      ...(mediaUrl ? { mediaUrl } : {}),
+      ...(videoUrl ? { videoUrl } : {}),
+      savedAt: Date.now()
+    };
+    if (indexRecallRecord(record)) {
+      scheduleRecallPersist(recallEntriesById.get(primaryId));
+    }
+    if (isPhotoMsg && !fileName && !existingCached?.mediaDataUrl && !existingCached?.localMediaPath && (mediaUrl || photoFallbacks.length > 0)) {
+      ensureRecallPhotoCached(primaryId, lookupKeys, { mediaUrl, fallbackUrls: photoFallbacks });
+    }
+    if (isVideoMsg && !fileName && !existingCached?.localVideoPath && (videoUrl || videoFallbacks.length > 0)) {
+      ensureRecallVideoCached(primaryId, lookupKeys, { videoUrl, fallbackUrls: videoFallbacks, posterUrl });
+    }
+    return record;
+  }
+
+  const hookedReceiveProtos = new WeakSet();
+
+  function wrapOnReceiveTarget(target) {
+    if (!target || typeof target.onReceiveNewMessages !== 'function' || hookedReceiveProtos.has(target)) {
+      return 0;
+    }
+    hookedReceiveProtos.add(target);
+    const orig = target.onReceiveNewMessages;
+    target.onReceiveNewMessages = function (...args) {
+      try {
+        const first = args[0];
+        const second = args[1];
+        const third = args[2];
+        const convIdHint = typeof first === 'string' && !/^(server|socket|cloud|local|poll|sync)/i.test(first) ? first : '';
+        const msgList = Array.isArray(second) ? second : (Array.isArray(third) ? third : []);
+        for (const rawMsg of msgList) {
+          captureRawZaloMessage(rawMsg, convIdHint, '');
+        }
+      } catch (_) {}
+      return orig.apply(this, args);
+    };
+    return 1;
+  }
+
+  function inspectCandidateForReceiveHook(cand, modCache) {
+    if (!cand || (typeof cand !== 'function' && typeof cand !== 'object')) return 0;
+    let count = 0;
+    try {
+      const target = typeof cand === 'function' ? cand.prototype : cand;
+      count += wrapOnReceiveTarget(target);
+      if (typeof cand === 'object') {
+        const regMap = cand._registry && cand._registry._registryMap;
+        if (regMap instanceof Map) {
+          for (const regs of regMap.values()) {
+            if (!Array.isArray(regs)) continue;
+            for (const reg of regs) {
+              if (!reg) continue;
+              if (reg.instance) count += wrapOnReceiveTarget(reg.instance);
+              if (reg.provider?.useValue) count += wrapOnReceiveTarget(reg.provider.useValue);
+              if (typeof reg.provider?.useClass === 'function' && reg.provider.useClass.prototype) {
+                count += wrapOnReceiveTarget(reg.provider.useClass.prototype);
+              }
+            }
+          }
+        }
+        if (typeof cand.resolve === 'function' && typeof cand.isRegistered === 'function' && modCache) {
+          for (const mId of Object.keys(modCache)) {
+            try {
+              const mExp = modCache[mId]?.exports;
+              if (!mExp || typeof mExp !== 'object') continue;
+              for (const k of Object.keys(mExp)) {
+                try {
+                  const tok = mExp[k];
+                  if (tok && typeof tok === 'object' && tok.token !== undefined && tok.service === tok.token) {
+                    if (cand.isRegistered(tok)) {
+                      count += wrapOnReceiveTarget(cand.resolve(tok));
+                    }
+                  }
+                } catch (_) {}
+              }
+            } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
+    return count;
+  }
+
+  function installBackgroundMessageHook() {
+    if (!Array.isArray(window.webpackJsonp)) return 0;
+    let hookedCount = 0;
+    try {
+      const chunkId = `__zdc_hook_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      window.webpackJsonp.push([
+        [chunkId],
+        {
+          [chunkId]: function (_m, _e, req) {
+            const cache = req && req.c;
+            if (!cache || typeof cache !== 'object') return;
+            for (const modId of Object.keys(cache)) {
+              try {
+                const exp = cache[modId]?.exports;
+                if (!exp || (typeof exp !== 'object' && typeof exp !== 'function')) continue;
+                hookedCount += inspectCandidateForReceiveHook(exp, cache);
+                for (const key of Object.keys(exp)) {
+                  try {
+                    const val = exp[key];
+                    if (!val || (typeof val !== 'function' && typeof val !== 'object')) continue;
+                    hookedCount += inspectCandidateForReceiveHook(val, cache);
+                    if (typeof val === 'object' && (key === 'GlobalResolver' || key === 'default')) {
+                      for (const subKey of Object.keys(val)) {
+                        try {
+                          const subVal = val[subKey];
+                          if (subVal && (typeof subVal === 'function' || typeof subVal === 'object')) {
+                            hookedCount += inspectCandidateForReceiveHook(subVal, cache);
+                          }
+                        } catch (_) {}
+                      }
+                    }
+                  } catch (_) {}
+                }
+              } catch (_) {}
+            }
+          }
+        },
+        [[chunkId]]
+      ]);
+    } catch (_) {}
+    return hookedCount;
+  }
+
   function scheduleRecallScan() {
+    const elapsed = Date.now() - lastRecallScanAt;
+    if (elapsed >= 120 && !recallThrottleTimer) {
+      recallThrottleTimer = setTimeout(() => {
+        recallThrottleTimer = null;
+        lastRecallScanAt = Date.now();
+        scanAndDecorateRecalledMessages();
+      }, 30);
+    }
     clearTimeout(recallScanTimer);
-    recallScanTimer = setTimeout(scanAndDecorateRecalledMessages, 200);
+    recallScanTimer = setTimeout(() => {
+      lastRecallScanAt = Date.now();
+      scanAndDecorateRecalledMessages();
+    }, 180);
   }
 
   function listCollectedMessages(map) {
@@ -2689,6 +3234,13 @@
 
     loadLocalRecallCache();
     mountSidebarTab();
+    installBackgroundMessageHook();
+    let hookRetries = 0;
+    const hookTimer = setInterval(() => {
+      hookRetries++;
+      installBackgroundMessageHook();
+      if (hookRetries >= 15) clearInterval(hookTimer);
+    }, 2000);
     document.addEventListener('@ZaDark:CONV_ID_CHANGE', () => {
       scheduleAutoBackup();
       const convId = document.body ? document.body.getAttribute('data-current-conv-id') || '' : '';

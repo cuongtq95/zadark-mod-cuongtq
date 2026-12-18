@@ -28,8 +28,13 @@ const MASKED_BODY = '••••••';
 const PREFERRED_BACKUP_ROOT = 'G:\\My Drive\\ZaloBackup';
 const FALLBACK_BACKUP_ROOT = path.join(os.homedir(), 'Documents', 'ZaloBackup');
 const RECALL_CACHE_FILENAME = '_recall-cache.json';
+const RECALL_MEDIA_DIRNAME = '_recall-media';
 const MAX_RECALL_ENTRIES = 5000;
 const MAX_RECALL_NOTIFICATIONS = 500;
+const MAX_RECALL_IMAGE_BYTES = 15 * 1024 * 1024;
+const MAX_RECALL_VIDEO_BYTES = 50 * 1024 * 1024;
+const MAX_RECALL_MEDIA_FILES = 200;
+const MAX_RECALL_MEDIA_TOTAL_BYTES = 400 * 1024 * 1024;
 const CONV_META_FILENAME = '_conv-meta-cache.json';
 const MAX_CONV_META = 1000;
 const VALID_CONV_CATEGORIES = new Set(['Cộng đồng', 'Nhóm', 'Cá nhân', 'Người lạ']);
@@ -48,6 +53,7 @@ const convMetaByName = new Map();
 const convMetaById = new Map();
 const avatarDataUrlCache = new Map();
 const avatarFetchInFlight = new Set();
+const recallMediaInFlight = new Map();
 let configuredBackupRoot = '';
 let currentWindowTheme = '';
 
@@ -153,14 +159,17 @@ function getBackupFolderInfo() {
 }
 
 function isRecalledContent(content, type) {
-  if (Number(type) === 36 || type === 'chat.undo' || type === 'chat.delete.everyone') return true;
+  const numType = Number(type);
+  if (numType === 20 || numType === 36 || numType === -27 || /^(chat\.undo|chat\.delete\.everyone)$/i.test(String(type || ''))) {
+    return true;
+  }
   if (typeof content !== 'string') return false;
   return RECALLED_TEXT_RE.test(content.trim());
 }
 
 function isPhotoRecallType(type) {
   const t = String(type || '').toLowerCase();
-  return Number(type) === 2 || Number(type) === 2503 || t === 'image' || t === 'chat.photo' || t === 'photo';
+  return Number(type) === 2 || Number(type) === 11 || Number(type) === 2503 || t === 'image' || t === 'chat.photo' || t === 'photo';
 }
 
 function isVideoRecallType(type) {
@@ -1399,6 +1408,19 @@ async function saveMediaBackup(convName, items, backupRoot = resolveBackupRoot()
   return { ...counts, dir: mediaDir };
 }
 
+function findRecallEntryByKeys(entriesObj, id, keys) {
+  if (entriesObj[id]) return { entryId: id, entry: entriesObj[id] };
+  const keySet = new Set(keys.map(String));
+  for (const [eid, entry] of Object.entries(entriesObj)) {
+    if (!entry) continue;
+    if (keySet.has(String(eid))) return { entryId: eid, entry };
+    if (Array.isArray(entry.keys) && entry.keys.some(k => keySet.has(String(k)))) {
+      return { entryId: eid, entry };
+    }
+  }
+  return { entryId: id, entry: null };
+}
+
 function saveRecallCache(entries, backupRoot = resolveBackupRoot()) {
   if (!Array.isArray(entries) || entries.length === 0) return { saved: 0 };
   const cache = readRecallCacheFile(backupRoot);
@@ -1410,11 +1432,16 @@ function saveRecallCache(entries, backupRoot = resolveBackupRoot()) {
     const hasMediaData = typeof item.mediaDataUrl === 'string' &&
       item.mediaDataUrl.length <= 250000 &&
       SAFE_DATA_IMAGE_RE.test(item.mediaDataUrl);
-    const hasVideoRef = Boolean((typeof item.videoUrl === 'string' && item.videoUrl.trim()) || isVideoRecallType(type));
-    if (!cleanContent && !hasMediaData && !hasVideoRef) continue;
+    const hasVideoRef = Boolean((typeof item.videoUrl === 'string' && item.videoUrl.trim()) || item.localVideoPath || isVideoRecallType(type));
+    if (!cleanContent && !hasMediaData && !hasVideoRef && !item.localMediaPath) continue;
     const finalContent = cleanContent || (hasVideoRef ? '[Video]' : '[Hình ảnh]');
     const id = String(item.id);
-    const prev = cache.entries[id];
+    const incomingKeys = Array.from(new Set([
+      id,
+      item.domId,
+      ...(Array.isArray(item.keys) ? item.keys : [])
+    ].filter(Boolean).map(String)));
+    const { entryId: prevId, entry: prev } = findRecallEntryByKeys(cache.entries, id, incomingKeys);
     const prevMediaDataUrl = typeof prev?.mediaDataUrl === 'string' && SAFE_DATA_IMAGE_RE.test(prev.mediaDataUrl)
       ? prev.mediaDataUrl
       : '';
@@ -1422,12 +1449,19 @@ function saveRecallCache(entries, backupRoot = resolveBackupRoot()) {
     const nextVideoUrl = (typeof item.videoUrl === 'string' && item.videoUrl.trim())
       ? item.videoUrl.trim()
       : (prev?.videoUrl || '');
+    const nextLocalMediaPath = (typeof item.localMediaPath === 'string' && item.localMediaPath.trim())
+      ? item.localMediaPath.trim()
+      : (prev?.localMediaPath || '');
+    const nextLocalVideoPath = (typeof item.localVideoPath === 'string' && item.localVideoPath.trim())
+      ? item.localVideoPath.trim()
+      : (prev?.localVideoPath || '');
     const keys = Array.from(new Set([
-      id,
-      item.domId,
-      ...(Array.isArray(item.keys) ? item.keys : []),
+      ...incomingKeys,
       ...(Array.isArray(prev?.keys) ? prev.keys : [])
     ].filter(Boolean).map(String)));
+    if (prev && prevId !== id) {
+      delete cache.entries[prevId];
+    }
     cache.entries[id] = {
       id,
       keys,
@@ -1442,6 +1476,8 @@ function saveRecallCache(entries, backupRoot = resolveBackupRoot()) {
       ...(item.fileName || prev?.fileName ? { fileName: item.fileName || prev?.fileName } : {}),
       ...(item.mediaUrl || prev?.mediaUrl ? { mediaUrl: item.mediaUrl || prev?.mediaUrl } : {}),
       ...(nextVideoUrl ? { videoUrl: nextVideoUrl } : {}),
+      ...(nextLocalMediaPath ? { localMediaPath: nextLocalMediaPath } : {}),
+      ...(nextLocalVideoPath ? { localVideoPath: nextLocalVideoPath } : {}),
       ...(nextMediaDataUrl ? { mediaDataUrl: nextMediaDataUrl } : {}),
       savedAt: Number(item.savedAt) || Date.now()
     };
@@ -1452,6 +1488,245 @@ function saveRecallCache(entries, backupRoot = resolveBackupRoot()) {
     writeRecallCacheFile(cache, backupRoot);
   }
   return { saved, total: Object.keys(cache.entries).length };
+}
+
+function resolveLocalFilePath(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      return fileURLToPath(trimmed);
+    } catch (_) {
+      return '';
+    }
+  }
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith('\\\\')) {
+    return path.resolve(trimmed);
+  }
+  return '';
+}
+
+function detectMediaExt(buffer, contentType = '', fallbackKind = 'image') {
+  const ct = String(contentType || '').toLowerCase();
+  if (ct.includes('text/html')) return null;
+  if (!buffer || buffer.length < 4) return null;
+  const headText = buffer.slice(0, Math.min(32, buffer.length)).toString('utf8').trimStart().toLowerCase();
+  if (headText.startsWith('<!doc') || headText.startsWith('<html') || headText.startsWith('<?xml')) {
+    return null;
+  }
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return '.jpg';
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) return '.png';
+  if (buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x38) return '.gif';
+  if (
+    buffer.length >= 12 &&
+    buffer[0] === 0x52 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x46 &&
+    buffer.slice(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return '.webp';
+  }
+  if (buffer[0] === 0xff && buffer[1] === 0x0a) return '.jxl';
+  if (
+    buffer.length >= 12 &&
+    buffer[0] === 0x00 && buffer[1] === 0x00 && buffer[2] === 0x00 && buffer[3] === 0x0c &&
+    buffer[4] === 0x4a && buffer[5] === 0x58 && buffer[6] === 0x4c && buffer[7] === 0x20
+  ) {
+    return '.jxl';
+  }
+  if (buffer.length >= 8 && buffer.slice(4, 8).toString('ascii') === 'ftyp') return '.mp4';
+  if (buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) return '.webm';
+  if (ct.includes('video/mp4')) return '.mp4';
+  if (ct.includes('video/webm')) return '.webm';
+  if (ct.includes('video/quicktime')) return '.mov';
+  if (ct.includes('image/jpeg')) return '.jpg';
+  if (ct.includes('image/png')) return '.png';
+  if (ct.includes('image/webp')) return '.webp';
+  if (ct.includes('image/gif')) return '.gif';
+  if (ct.includes('image/jxl')) return '.jxl';
+  return fallbackKind === 'video' ? '.mp4' : null;
+}
+
+function pruneRecallMediaDir(mediaDir) {
+  try {
+    if (!fs.existsSync(mediaDir)) return;
+    const files = [];
+    let totalBytes = 0;
+    for (const entry of fs.readdirSync(mediaDir, { withFileTypes: true })) {
+      if (!entry.isFile() || entry.name.endsWith('.tmp')) continue;
+      const fullPath = path.join(mediaDir, entry.name);
+      try {
+        const st = fs.statSync(fullPath);
+        totalBytes += st.size;
+        files.push({ fullPath, size: st.size, mtimeMs: st.mtimeMs });
+      } catch (_) {}
+    }
+    if (files.length <= MAX_RECALL_MEDIA_FILES && totalBytes <= MAX_RECALL_MEDIA_TOTAL_BYTES) return;
+    files.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    while (files.length > MAX_RECALL_MEDIA_FILES || totalBytes > MAX_RECALL_MEDIA_TOTAL_BYTES) {
+      const oldest = files.shift();
+      if (!oldest) break;
+      try {
+        fs.unlinkSync(oldest.fullPath);
+        totalBytes -= oldest.size;
+      } catch (_) {}
+    }
+  } catch (_) {}
+}
+
+function readHeadBytes(filePath, byteCount = 32) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(byteCount);
+    const bytesRead = fs.readSync(fd, buf, 0, byteCount, 0);
+    return buf.slice(0, bytesRead);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function extToImageMime(ext) {
+  if (ext === '.png') return 'image/png';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.gif') return 'image/gif';
+  return 'image/jpeg';
+}
+
+async function saveCandidateMediaToRecallDir(candidates, destBase, kind, maxBytes) {
+  for (const rawCand of candidates) {
+    if (typeof rawCand !== 'string' || !rawCand.trim()) continue;
+    const cand = rawCand.trim();
+    const localPath = resolveLocalFilePath(cand);
+    if (localPath) {
+      try {
+        if (!fs.existsSync(localPath)) continue;
+        const st = fs.statSync(localPath);
+        if (!st.isFile() || st.size <= 0 || st.size > maxBytes) continue;
+        const headBuf = readHeadBytes(localPath, 32);
+        const ext = detectMediaExt(headBuf, '', kind);
+        if (!ext) continue;
+        const destPath = `${destBase}${ext}`;
+        const tmpPath = `${destPath}.tmp`;
+        fs.copyFileSync(localPath, tmpPath);
+        fs.renameSync(tmpPath, destPath);
+        let dataUrl = '';
+        if (kind === 'image' && ext !== '.jxl' && st.size <= 180 * 1024) {
+          const fullBuf = fs.readFileSync(destPath);
+          const candidateDataUrl = `data:${extToImageMime(ext)};base64,${fullBuf.toString('base64')}`;
+          if (SAFE_DATA_IMAGE_RE.test(candidateDataUrl)) dataUrl = candidateDataUrl;
+        }
+        return { savedPath: destPath, ext, size: st.size, dataUrl };
+      } catch (_) {
+        continue;
+      }
+    }
+    if (/^https?:\/\//i.test(cand)) {
+      try {
+        const source = await waitForDownloadData(fetchMediaBuffer(cand), 25000);
+        if (!source?.buffer?.length || source.buffer.length > maxBytes) continue;
+        const ext = detectMediaExt(source.buffer, source.contentType, kind);
+        if (!ext) continue;
+        const destPath = `${destBase}${ext}`;
+        const tmpPath = `${destPath}.tmp`;
+        fs.writeFileSync(tmpPath, source.buffer);
+        fs.renameSync(tmpPath, destPath);
+        let dataUrl = '';
+        if (kind === 'image' && ext !== '.jxl' && source.buffer.length <= 180 * 1024) {
+          const candidateDataUrl = `data:${extToImageMime(ext)};base64,${source.buffer.toString('base64')}`;
+          if (SAFE_DATA_IMAGE_RE.test(candidateDataUrl)) dataUrl = candidateDataUrl;
+        }
+        return { savedPath: destPath, ext, size: source.buffer.length, dataUrl };
+      } catch (_) {
+        continue;
+      }
+    }
+  }
+  return null;
+}
+
+async function cacheRecallMedia({ id, keys, kind = 'image', url = '', fallbackUrls = [], posterUrl = '' } = {}, backupRoot = resolveBackupRoot()) {
+  const cleanId = String(id || '').trim();
+  const normalizedKind = kind === 'video' ? 'video' : 'image';
+  if (!cleanId) return { saved: false };
+  const flightKey = `${cleanId}|${normalizedKind}`;
+  if (recallMediaInFlight.has(flightKey)) {
+    return recallMediaInFlight.get(flightKey);
+  }
+  const job = (async () => {
+    const mediaDir = path.join(backupRoot, RECALL_MEDIA_DIRNAME);
+    fs.mkdirSync(mediaDir, { recursive: true });
+    const safeId = sanitizeName(cleanId, 'media').slice(0, 80);
+    const maxBytes = normalizedKind === 'video' ? MAX_RECALL_VIDEO_BYTES : MAX_RECALL_IMAGE_BYTES;
+    const candidates = Array.from(new Set([url, ...(Array.isArray(fallbackUrls) ? fallbackUrls : [])].filter(Boolean)));
+    const mainResult = await saveCandidateMediaToRecallDir(
+      candidates,
+      path.join(mediaDir, `${safeId}_${normalizedKind}`),
+      normalizedKind,
+      maxBytes
+    );
+
+    let posterResult = null;
+    if (normalizedKind === 'video' && posterUrl) {
+      posterResult = await saveCandidateMediaToRecallDir(
+        [posterUrl],
+        path.join(mediaDir, `${safeId}_poster`),
+        'image',
+        MAX_RECALL_IMAGE_BYTES
+      );
+    }
+
+    if (!mainResult && !posterResult) return { saved: false };
+
+    const patch = {};
+    if (normalizedKind === 'video') {
+      if (mainResult?.savedPath) patch.localVideoPath = mainResult.savedPath;
+      if (posterResult?.savedPath) patch.localMediaPath = posterResult.savedPath;
+      if (posterResult?.dataUrl) patch.dataUrl = posterResult.dataUrl;
+    } else if (mainResult?.savedPath) {
+      patch.localMediaPath = mainResult.savedPath;
+      if (mainResult.dataUrl) patch.dataUrl = mainResult.dataUrl;
+    }
+
+    try {
+      const cache = readRecallCacheFile(backupRoot);
+      const searchKeys = Array.from(new Set([cleanId, ...(Array.isArray(keys) ? keys : [])].filter(Boolean).map(String)));
+      const { entryId, entry } = findRecallEntryByKeys(cache.entries, cleanId, searchKeys);
+      if (entry) {
+        if (patch.localMediaPath) entry.localMediaPath = patch.localMediaPath;
+        if (patch.localVideoPath) entry.localVideoPath = patch.localVideoPath;
+        if (patch.dataUrl && !entry.mediaDataUrl) entry.mediaDataUrl = patch.dataUrl;
+        cache.entries[entryId] = entry;
+        writeRecallCacheFile(cache, backupRoot);
+      }
+    } catch (_) {}
+
+    pruneRecallMediaDir(mediaDir);
+    return { saved: true, ...patch };
+  })().finally(() => {
+    recallMediaInFlight.delete(flightKey);
+  });
+  recallMediaInFlight.set(flightKey, job);
+  return job;
+}
+
+function openLocalRecallFile(filePath, backupRoot = resolveBackupRoot()) {
+  if (typeof filePath !== 'string' || !filePath.trim()) return { opened: false };
+  const mediaRoot = path.resolve(backupRoot, RECALL_MEDIA_DIRNAME);
+  const resolved = path.resolve(filePath.trim());
+  const normRoot = (mediaRoot.endsWith(path.sep) ? mediaRoot : mediaRoot + path.sep).toLowerCase();
+  if (!resolved.toLowerCase().startsWith(normRoot)) {
+    return { opened: false, error: 'INVALID_PATH' };
+  }
+  try {
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+      return { opened: false, error: 'NOT_FOUND' };
+    }
+    if (shell && typeof shell.openPath === 'function') {
+      shell.openPath(resolved).catch(() => {});
+    }
+    return { opened: true, path: resolved };
+  } catch (_) {
+    return { opened: false };
+  }
 }
 
 function readRecallCache(convName = '', convId = '', backupRoot = resolveBackupRoot()) {
@@ -1466,7 +1741,7 @@ function readRecallCache(convName = '', convId = '', backupRoot = resolveBackupR
   for (const entry of allEntries) {
     if (!entry || isRecalledContent(entry.content, entry.type)) continue;
     const cleanContent = sanitizeRecallEntryContent(entry.content, entry.type, entry.sender);
-    if (!cleanContent && !entry.mediaDataUrl) continue;
+    if (!cleanContent && !entry.mediaDataUrl && !entry.localMediaPath && !entry.localVideoPath) continue;
     const normalizedEntry = cleanContent && cleanContent !== entry.content
       ? { ...entry, content: cleanContent }
       : entry;
@@ -1625,6 +1900,8 @@ async function handleBridgeItem(msg, callerUrl) {
     case 'save-media-report': return saveMediaReport(payload.convName, payload.report);
     case 'save-links': return saveLinksBackup(payload.convName, payload.links);
     case 'save-recall-cache': return saveRecallCache(payload.entries);
+    case 'save-recall-media': return cacheRecallMedia(payload);
+    case 'open-local-file': return openLocalRecallFile(payload.filePath);
     case 'read-recall-cache': return readRecallCache(payload.convName, payload.convId);
     case 'save-conv-meta': return saveConvMetaCache(payload.items);
     case 'read-backup-folder': return getBackupFolderInfo();
@@ -1770,6 +2047,12 @@ if (app && typeof app.on === 'function') {
       ipcMain.handle('@ZaDarkCustom:SAVE_RECALL_CACHE', async (_e, payload) =>
         payload ? saveRecallCache(payload.entries) : { saved: 0 }
       );
+      ipcMain.handle('@ZaDarkCustom:CACHE_RECALL_MEDIA', async (_e, payload) =>
+        payload ? cacheRecallMedia(payload) : { saved: false }
+      );
+      ipcMain.handle('@ZaDarkCustom:OPEN_LOCAL_FILE', async (_e, payload) =>
+        openLocalRecallFile(payload?.filePath)
+      );
       ipcMain.handle('@ZaDarkCustom:READ_RECALL_CACHE', async (_e, payload) =>
         readRecallCache(payload?.convName, payload?.convId)
       );
@@ -1801,8 +2084,12 @@ module.exports = {
   saveLinksBackup,
   saveMediaBackup,
   isRecalledContent,
+  isPhotoRecallType,
   saveRecallCache,
   readRecallCache,
+  cacheRecallMedia,
+  openLocalRecallFile,
+  detectMediaExt,
   recordIncomingNotification,
   saveConvMetaCache,
   loadConvMetaCache,
