@@ -147,8 +147,8 @@ function setConfiguredBackupRoot(dirPath, settingsPath = getSettingsFilePath()) 
     return { path: resolveBackupRoot(), isCustom: false };
   }
   fs.mkdirSync(resolved, { recursive: true });
-  configuredBackupRoot = resolved;
   saveMergedCustomSettings({ backupRoot: resolved }, settingsPath);
+  configuredBackupRoot = resolved;
   loadConvMetaCache(resolved);
   return { path: resolved, isCustom: true };
 }
@@ -280,20 +280,8 @@ function recordIncomingNotification(title, body, timestamp = Date.now(), backupR
   return true;
 }
 
-function resolveBackupRoot(preferred = PREFERRED_BACKUP_ROOT, fallback = FALLBACK_BACKUP_ROOT) {
-  if (configuredBackupRoot) {
-    try {
-      if (fs.existsSync(configuredBackupRoot) || fs.existsSync(path.dirname(configuredBackupRoot))) {
-        return configuredBackupRoot;
-      }
-    } catch (_) {}
-  }
-  try {
-    if (preferred && fs.existsSync(path.dirname(preferred))) {
-      return preferred;
-    }
-  } catch (_) {}
-  return fallback;
+function resolveBackupRoot() {
+  return configuredBackupRoot || FALLBACK_BACKUP_ROOT;
 }
 
 function sanitizeName(name, fallback = 'unknown') {
@@ -314,22 +302,11 @@ function normalizeForMatch(name) {
     .toLowerCase();
 }
 
-function resolveConversationDir(backupRoot, convName) {
-  const safeConv = sanitizeName(convName, 'zalo-chat');
-  const direct = path.join(backupRoot, safeConv);
-  if (fs.existsSync(direct)) return direct;
-
-  try {
-    if (fs.existsSync(backupRoot)) {
-      const targetNorm = normalizeForMatch(safeConv);
-      for (const entry of fs.readdirSync(backupRoot, { withFileTypes: true })) {
-        if (entry.isDirectory() && normalizeForMatch(entry.name) === targetNorm) {
-          return path.join(backupRoot, entry.name);
-        }
-      }
-    }
-  } catch (_) {}
-  return direct;
+function resolveConversationDir(backupRoot, convName, convId) {
+  const id = String(convId ?? '').trim();
+  if (!id || id === 'stranger_box') throw new Error('Chưa xác định được ID hội thoại.');
+  const key = require('node:crypto').createHash('sha256').update(id).digest('hex').slice(0, 32);
+  return path.join(backupRoot, 'conv-' + key);
 }
 
 function escapeHtml(str) {
@@ -1070,12 +1047,54 @@ async function fetchMediaBuffer(urlStr) {
   }
 }
 
+function readArchive(file, field, convId) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  const record = JSON.parse(raw);
+  const rows = record?.[field];
+  if (!Array.isArray(rows) || (record.count != null && record.count !== rows.length) ||
+      rows.some(row => field === 'messages' ? !row?.id : typeof row !== 'string') ||
+      (convId != null && String(record.conversationId ?? '') !== String(convId))) {
+    throw new Error('Kho không hợp lệ hoặc sai ID hội thoại: ' + file);
+  }
+  return record;
+}
+
+// Inventory scans tolerate damaged sources. Writers must propagate every read error.
 function readMessagesArchive(msgDir) {
   try {
-    const archive = JSON.parse(fs.readFileSync(path.join(msgDir, 'messages.json'), 'utf8'));
-    if (archive && Array.isArray(archive.messages)) return archive;
-  } catch (_) {}
-  return null;
+    const record = readArchive(path.join(msgDir, 'messages.json'), 'messages');
+    const folder = path.dirname(msgDir);
+    if (/^conv-[0-9a-f]{32}$/.test(path.basename(folder))) {
+      const expected = resolveConversationDir(path.dirname(folder), record?.conversation, record?.conversationId);
+      if (expected !== folder) return null;
+    }
+    return record;
+  } catch (_) { return null; }
+}
+
+function replaceArchive(file, data) {
+  const temp = file + '.' + require('node:crypto').randomUUID() + '.tmp';
+  const fd = fs.openSync(temp, 'wx');
+  try {
+    try {
+      fs.writeFileSync(fd, data, 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const check = fs.readFileSync(temp, 'utf8');
+    if (check !== data) throw new Error('Ghi thiếu dữ liệu sao lưu.');
+    JSON.parse(check);
+    fs.renameSync(temp, file);
+  } finally {
+    try { fs.unlinkSync(temp); } catch (_) {}
+  }
 }
 
 function workInventory() {
@@ -1135,23 +1154,16 @@ function renderedMessageId(message) {
 }
 
 function getHistoryAdditions(convName, convId, current, backupRoot = resolveBackupRoot()) {
-  const folder = resolveConversationDir(backupRoot, convName);
+  if (!convId || !Array.isArray(current)) return { additions: [], verified: false };
+  const folder = resolveConversationDir(backupRoot, convName, convId);
   const archive = readMessagesArchive(path.join(folder, 'messages'));
-  if (!archive || !Array.isArray(current) || normalizeForMatch(archive.conversation) !== normalizeForMatch(convName)) {
-    return { additions: [], verified: false };
-  }
-  if (archive.conversationId && archive.conversationId !== convId) return { additions: [], verified: false };
+  if (!archive || String(archive.conversationId) !== String(convId)) return { additions: [], verified: false };
 
   const currentIds = new Set(current.map(renderedMessageId).filter(Boolean));
   const archivedById = new Map(archive.messages.flatMap(message => {
     const key = renderedMessageId(message);
     return key && message.time && typeof message.content === 'string' ? [[key, message]] : [];
   }));
-  // Archives made before the conversation ID was stored need matching rendered IDs before use.
-  if (!archive.conversationId) {
-    const overlap = [...currentIds].filter(id => archivedById.has(id)).length;
-    if (overlap < 2) return { additions: [], verified: false };
-  }
   const additions = [...archivedById].filter(([id]) => !currentIds.has(id)).map(([id, message]) => ({
     ...message, id, domId: undefined
   }));
@@ -1159,12 +1171,12 @@ function getHistoryAdditions(convName, convId, current, backupRoot = resolveBack
 }
 
 function saveMessagesBackup(convName, incomingMessages, backupRoot = resolveBackupRoot(), verifiedConvId) {
-  const convDir = resolveConversationDir(backupRoot, convName);
+  const convDir = resolveConversationDir(backupRoot, convName, verifiedConvId);
   const msgDir = path.join(convDir, 'messages');
   fs.mkdirSync(msgDir, { recursive: true });
 
   const jsonPath = path.join(msgDir, 'messages.json');
-  const archive = readMessagesArchive(msgDir);
+  const archive = readArchive(jsonPath, 'messages', verifiedConvId);
   const existing = archive?.messages || [];
 
   const byId = new Map();
@@ -1213,22 +1225,19 @@ function saveMessagesBackup(convName, incomingMessages, backupRoot = resolveBack
     (a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0)
   );
 
-  fs.writeFileSync(
+  replaceArchive(
     jsonPath,
     JSON.stringify(
       {
         conversation: convName,
-        ...(archive?.conversationId || verifiedConvId ? {
-          conversationId: archive?.conversationId || verifiedConvId
-        } : {}),
+        conversationId: String(verifiedConvId),
         updatedAt: new Date().toISOString(),
         count: merged.length,
         messages: merged
       },
       null,
       2
-    ),
-    'utf8'
+    )
   );
 
   const txtLines = [
@@ -1262,31 +1271,24 @@ function saveMessagesBackup(convName, incomingMessages, backupRoot = resolveBack
   return { count: merged.length, dir: msgDir };
 }
 
-function saveLinksBackup(convName, incomingLinks, backupRoot = resolveBackupRoot()) {
+function saveLinksBackup(convName, incomingLinks, backupRoot = resolveBackupRoot(), convId) {
   if (!Array.isArray(incomingLinks) || incomingLinks.length === 0) return { count: 0 };
-  const convDir = resolveConversationDir(backupRoot, convName);
+  const convDir = resolveConversationDir(backupRoot, convName, convId);
   const msgDir = path.join(convDir, 'messages');
   fs.mkdirSync(msgDir, { recursive: true });
 
   const jsonPath = path.join(msgDir, 'links.json');
   const linkSet = new Set();
-  if (fs.existsSync(jsonPath)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
-      if (parsed && Array.isArray(parsed.links)) {
-        parsed.links.forEach((l) => linkSet.add(l));
-      }
-    } catch (_) {}
-  }
+  const parsed = readArchive(jsonPath, 'links', convId);
+  parsed?.links.forEach(link => linkSet.add(link));
   incomingLinks.forEach((l) => {
     if (typeof l === 'string' && /^https?:\/\//i.test(l)) linkSet.add(l);
   });
 
   const links = Array.from(linkSet);
-  fs.writeFileSync(
+  replaceArchive(
     jsonPath,
-    JSON.stringify({ conversation: convName, count: links.length, links }, null, 2),
-    'utf8'
+    JSON.stringify({ conversation: convName, conversationId: String(convId), count: links.length, links }, null, 2)
   );
   fs.writeFileSync(path.join(msgDir, 'links.txt'), links.join('\n') + '\n', 'utf8');
   return { count: links.length, dir: msgDir };
@@ -1368,10 +1370,10 @@ async function saveMediaItem(mediaDir, item) {
   return { status: 'failed', attempts: attempts.length ? attempts : [{ reason: 'NO_SOURCE' }] };
 }
 
-async function saveMediaBackup(convName, items, backupRoot = resolveBackupRoot()) {
+async function saveMediaBackup(convName, items, backupRoot = resolveBackupRoot(), convId) {
   const counts = { downloaded: 0, existing: 0, failed: 0, savedUrls: [], failures: [] };
   if (!Array.isArray(items) || items.length === 0) return counts;
-  const convDir = resolveConversationDir(backupRoot, convName);
+  const convDir = resolveConversationDir(backupRoot, convName, convId);
   const mediaDir = path.join(convDir, 'media');
   fs.mkdirSync(mediaDir, { recursive: true });
 
@@ -1755,11 +1757,10 @@ function readRecallCache(convName = '', convId = '', backupRoot = resolveBackupR
     resultMap.set(String(entry.id), entry);
   }
 
-  if (convName) {
-    const folder = resolveConversationDir(backupRoot, convName);
+  if (convName && convId && convId !== 'stranger_box') {
+    const folder = resolveConversationDir(backupRoot, convName, convId);
     const archive = readMessagesArchive(path.join(folder, 'messages'));
-    if (archive && Array.isArray(archive.messages) &&
-        (!archive.conversation || normalizeForMatch(archive.conversation) === normConv)) {
+    if (archive && String(archive.conversationId) === String(convId)) {
       for (const m of archive.messages) {
         if (!m || !m.id || isRecalledContent(m.content, m.type)) continue;
         const id = String(m.id);
@@ -1787,8 +1788,8 @@ function readRecallCache(convName = '', convId = '', backupRoot = resolveBackupR
   };
 }
 
-function saveMediaReport(convName, report, backupRoot = resolveBackupRoot()) {
-  const msgDir = path.join(resolveConversationDir(backupRoot, convName), 'messages');
+function saveMediaReport(convName, report, backupRoot = resolveBackupRoot(), convId) {
+  const msgDir = path.join(resolveConversationDir(backupRoot, convName, convId), 'messages');
   fs.mkdirSync(msgDir, { recursive: true });
   fs.writeFileSync(path.join(msgDir, 'media-report.json'), JSON.stringify({
     conversation: convName,
@@ -1816,7 +1817,7 @@ async function chooseBackupFolder() {
     return { canceled: true, ...getBackupFolderInfo() };
   }
   const options = {
-    title: 'Chọn thư mục sao lưu tự động',
+    title: 'Chọn nơi lưu trên máy hoặc thư mục đồng bộ (có thể tải dữ liệu lên đám mây)',
     defaultPath: current,
     properties: ['openDirectory', 'createDirectory']
   };
@@ -1827,6 +1828,16 @@ async function chooseBackupFolder() {
   if (selection.canceled || !Array.isArray(selection.filePaths) || !selection.filePaths[0]) {
     return { canceled: true, ...getBackupFolderInfo() };
   }
+  const confirm = {
+    type: 'question',
+    buttons: ['Lưu tại đây', 'Hủy'],
+    cancelId: 1,
+    message: 'Xác nhận thư mục sao lưu',
+    detail: selection.filePaths[0] + '\nNếu thư mục này được đồng bộ, dữ liệu trò chuyện có thể được tải lên đám mây.'
+  };
+  const answer = parent ? await electron.dialog.showMessageBox(parent, confirm)
+    : await electron.dialog.showMessageBox(confirm);
+  if (answer.response !== 0) return { canceled: true, ...getBackupFolderInfo() };
   const saved = setConfiguredBackupRoot(selection.filePaths[0]);
   return { canceled: false, ...saved };
 }
@@ -1896,9 +1907,9 @@ async function handleBridgeItem(msg, callerUrl) {
       requireZaloWorkPage(callerUrl);
       return exportWorkReview(payload);
     case 'save-messages': return saveMessagesBackup(payload.convName, payload.messages, undefined, payload.verifiedConvId);
-    case 'save-media': return saveMediaBackup(payload.convName, payload.items);
-    case 'save-media-report': return saveMediaReport(payload.convName, payload.report);
-    case 'save-links': return saveLinksBackup(payload.convName, payload.links);
+    case 'save-media': return saveMediaBackup(payload.convName, payload.items, undefined, payload.convId);
+    case 'save-media-report': return saveMediaReport(payload.convName, payload.report, undefined, payload.convId);
+    case 'save-links': return saveLinksBackup(payload.convName, payload.links, undefined, payload.convId);
     case 'save-recall-cache': return saveRecallCache(payload.entries);
     case 'save-recall-media': return cacheRecallMedia(payload);
     case 'open-local-file': return openLocalRecallFile(payload.filePath);
@@ -2036,13 +2047,13 @@ if (app && typeof app.on === 'function') {
         payload ? saveMessagesBackup(payload.convName, payload.messages, undefined, payload.verifiedConvId) : { count: 0 }
       );
       ipcMain.handle('@ZaDarkCustom:BACKUP_DOWNLOAD_MEDIA', async (_e, payload) =>
-        payload ? saveMediaBackup(payload.convName, payload.items) : { downloaded: 0 }
+        payload ? saveMediaBackup(payload.convName, payload.items, undefined, payload.convId) : { downloaded: 0 }
       );
       ipcMain.handle('@ZaDarkCustom:BACKUP_SAVE_LINKS', async (_e, payload) =>
-        payload ? saveLinksBackup(payload.convName, payload.links) : { count: 0 }
+        payload ? saveLinksBackup(payload.convName, payload.links, undefined, payload.convId) : { count: 0 }
       );
       ipcMain.handle('@ZaDarkCustom:BACKUP_SAVE_MEDIA_REPORT', async (_e, payload) =>
-        saveMediaReport(payload.convName, payload.report)
+        saveMediaReport(payload.convName, payload.report, undefined, payload.convId)
       );
       ipcMain.handle('@ZaDarkCustom:SAVE_RECALL_CACHE', async (_e, payload) =>
         payload ? saveRecallCache(payload.entries) : { saved: 0 }
@@ -2075,6 +2086,7 @@ module.exports = {
   setConfiguredBackupRoot,
   getBackupFolderInfo,
   resolveConversationDir,
+  readMessagesArchive,
   sanitizeName,
   parseContentDispositionFilename,
   inferExtension,

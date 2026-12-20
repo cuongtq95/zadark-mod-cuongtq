@@ -7,7 +7,7 @@
 (function () {
   const STORAGE_KEY_HIDE = '@ZaDarkCustom:HIDE_INCOMING_CONTENT';
   const STORAGE_KEY_COMPACT = '@ZaDarkCustom:COMPACT_NOTIFICATION';
-  const STORAGE_KEY_AUTOBACKUP = '@ZaDarkCustom:AUTO_BACKUP';
+  const STORAGE_KEY_AUTOBACKUP = '@ZaDarkCustom:AUTO_BACKUP_OPT_IN';
   const STORAGE_KEY_RECALL = '@ZaDarkCustom:SHOW_RECALLED';
   const STORAGE_KEY_RECALL_CACHE = '@ZaDarkCustom:RECALL_CACHE_V1';
   const MAX_LOCAL_RECALL_CACHE = 2000;
@@ -496,7 +496,7 @@
   }
 
   function isAutoBackupEnabled() {
-    return localStorage.getItem(STORAGE_KEY_AUTOBACKUP) !== 'false';
+    return localStorage.getItem(STORAGE_KEY_AUTOBACKUP) === 'true';
   }
 
   function applyAutoBackupState(enabled) {
@@ -2336,7 +2336,7 @@
     });
   }
 
-  async function sendMediaChunked(convName, items, onProgress) {
+  async function sendMediaChunked(convName, convId, items, onProgress) {
     const totals = { downloaded: 0, existing: 0, failed: 0, failures: [] };
     let processed = 0;
     const batches = chunkArray(items, onProgress ? 1 : 2);
@@ -2344,12 +2344,12 @@
     const saveNext = async () => {
       for (const batch of queue) {
         try {
-          const result = await sendToMain('save-media', { convName, items: batch });
+          const result = await sendToMain('save-media', { convName, convId, items: batch });
           totals.downloaded += result.downloaded;
           totals.existing += result.existing;
           totals.failed += result.failed;
           totals.failures.push(...(result.failures || []));
-          for (const url of result.savedUrls || []) backedUpMedia.add(`${convName}|${url}`);
+          for (const url of result.savedUrls || []) backedUpMedia.add(`${convId}|${url}`);
         } catch (error) {
           totals.failed += batch.length;
           for (const item of batch) {
@@ -2379,7 +2379,22 @@
     }
   }
 
+  const lastBackupKey = '@ZaDarkCustom:LAST_BACKUP';
+  let backupFailed = false;
+  function renderBackupStatus(failed = backupFailed) {
+    backupFailed = failed;
+    const label = document.getElementById('zdc-backup-status');
+    if (!label) return;
+    const last = localStorage.getItem(lastBackupKey);
+    label.textContent = (failed ? 'Lỗi sao lưu, sẽ thử lại. ' : '') +
+      (last ? 'Lần thành công gần nhất: ' + new Date(last).toLocaleString('vi-VN') : isAutoBackupEnabled() ? 'Chưa có lần sao lưu thành công' : 'Bật để chọn nơi lưu');
+  }
+
   async function backUpVisibleConversation(convName) {
+    const convId = document.body?.getAttribute('data-current-conv-id');
+    if (!convId?.trim() || convId === 'stranger_box') return;
+    let saved = false;
+    let failed = false;
     const msgMap = new Map();
     const mediaMap = new Map();
     const linkSet = new Set();
@@ -2387,34 +2402,44 @@
 
     if (msgMap.size > 0) {
       const msgs = listCollectedMessages(msgMap);
-      const last = msgs[msgs.length - 1];
-      const msgDigest = `${convName}|${msgs.length}|${last ? last.id : ''}|${last ? last.time : ''}|${last ? last.sender : ''}`;
+      const msgDigest = JSON.stringify([convId, convName, msgs]);
       if (msgDigest !== lastSavedMsgDigest) {
-        lastSavedMsgDigest = msgDigest;
-        await sendToMain('save-messages', {
-          convName,
-          messages: msgs
-        }).catch(() => {});
+        try {
+          const result = await sendToMain('save-messages', { convName, messages: msgs, verifiedConvId: convId });
+          if (!result?.count) throw new Error();
+          lastSavedMsgDigest = msgDigest;
+          saved = true;
+        } catch (_) { failed = true; }
       }
     }
 
-    if (mediaMap.size > 0 && !exporting) {
-      const resolved = await resolveMediaItems(
-        Array.from(mediaMap.values()).filter(item => !backedUpMedia.has(`${convName}|${item.url}`))
-      );
-      if (resolved.length > 0 && !exporting) {
-        await sendMediaChunked(convName, resolved).catch(() => {});
-      }
-    }
-
-    if (linkSet.size > 0) {
+    if (linkSet.size) {
       const links = Array.from(linkSet);
-      const linkDigest = `${convName}|${links.length}|${links[links.length - 1]}`;
+      const linkDigest = JSON.stringify([convId, convName, links]);
       if (linkDigest !== lastSavedLinkDigest) {
-        lastSavedLinkDigest = linkDigest;
-        await sendToMain('save-links', { convName, links }).catch(() => {});
+        try {
+          const result = await sendToMain('save-links', { convName, convId, links });
+          if (!result?.count) throw new Error();
+          lastSavedLinkDigest = linkDigest;
+          saved = true;
+        } catch (_) { failed = true; }
       }
     }
+
+    if (mediaMap.size && !exporting) {
+      try {
+        const pending = Array.from(mediaMap.values()).filter(item => !backedUpMedia.has(`${convId}|${item.url}`));
+        const resolved = await resolveMediaItems(pending);
+        if (resolved.length < pending.length) failed = true;
+        if (resolved.length && !exporting) {
+          const result = await sendMediaChunked(convName, convId, resolved);
+          if (result.failed) failed = true;
+          else saved = true;
+        }
+      } catch (_) { failed = true; }
+    }
+    if (saved && !failed) localStorage.setItem(lastBackupKey, new Date().toISOString());
+    renderBackupStatus(failed);
   }
 
   function scheduleAutoBackup() {
@@ -2591,6 +2616,10 @@
         return;
       }
       const convId = document.body.getAttribute('data-current-conv-id');
+      if (!convId?.trim() || convId === 'stranger_box') {
+        statusEl.textContent = 'Chưa xác định được ID hội thoại.';
+        return;
+      }
       const sameConversation = () => getConversationName() === convName &&
         document.body.getAttribute('data-current-conv-id') === convId;
       const map = new Map();
@@ -2634,17 +2663,18 @@
           await sendToMain('save-messages', {
             convName,
             messages: scanned,
-            verifiedConvId: history.verified ? convId : undefined
+            verifiedConvId: convId
           });
           const resolvedMedia = await resolveMediaItems(Array.from(mediaMap.values()));
-          const media = await sendMediaChunked(convName, resolvedMedia, processed => {
+          const media = await sendMediaChunked(convName, convId, resolvedMedia, processed => {
             statusEl.textContent = `Đã xuất ${list.length} tin nhắn. Đã kiểm tra ${processed}/${resolvedMedia.length} ảnh/tệp.`;
           });
           if (linkSet.size > 0) {
-            await sendToMain('save-links', { convName, links: Array.from(linkSet) });
+            await sendToMain('save-links', { convName, convId, links: Array.from(linkSet) });
           }
           await sendToMain('save-media-report', {
             convName,
+            convId,
             report: { exportedMessages: list.length, restoredMessages: history.additions.length, ...media }
           });
           const scopeLabel = complete ? 'Đã quét tới đầu lịch sử Zalo tải được.' : 'Đã xuất phần lịch sử thu thập được.';
@@ -2782,7 +2812,7 @@
         title.textContent = item.name;
         const detail = document.createElement('small');
         const lastDay = item.lastDay ? item.lastDay.split('-').reverse().join('/') : 'chưa rõ ngày';
-        detail.textContent = `${item.archive} · Tin gần nhất ${lastDay}`;
+        detail.textContent = `${item.archive} · ${item.id} · Tin gần nhất ${lastDay}`;
         text.append(title, detail);
         row.append(box, text);
         list.append(row);
@@ -2977,12 +3007,12 @@
             <div class="zdc-panel__title">Sao lưu &amp; Xuất dữ liệu</div>
             <div class="zdc-panel">
               <div class="zdc-panel__body">
-                <button type="button" class="zdc-row" id="zdc-menu-toggle-backup" role="switch" aria-checked="true">
+                <button type="button" class="zdc-row" id="zdc-menu-toggle-backup" role="switch" aria-checked="false">
                   <span class="zdc-row-text">
                     <span><strong>Tự động sao lưu</strong></span>
-                    <span class="zdc-row-sub">Tin nhắn, ảnh và tệp đính kèm</span>
+                    <span class="zdc-row-sub" id="zdc-backup-status">Bật để chọn nơi lưu</span>
                   </span>
-                  <span class="zdc-switch" id="zdc-switch-backup" data-checked="true"></span>
+                  <span class="zdc-switch" id="zdc-switch-backup" data-checked="false"></span>
                 </button>
                 <button type="button" class="zdc-row" id="zdc-menu-choose-backup">
                   <span class="zdc-row-text">
@@ -3071,31 +3101,39 @@
       showZaDarkToast(next ? 'Đã bật Xem tin nhắn đã thu hồi' : 'Đã tắt Xem tin nhắn đã thu hồi');
     });
 
-    pop.querySelector('#zdc-menu-toggle-backup').addEventListener('click', () => {
+    pop.querySelector('#zdc-menu-toggle-backup').addEventListener('click', async () => {
       const next = !isAutoBackupEnabled();
+      if (next && !await selectBackupFolder()) return;
       applyAutoBackupState(next);
+      renderBackupStatus();
       pop.querySelector('#zdc-menu-toggle-backup').setAttribute('aria-checked', String(next));
       if (next) scheduleAutoBackup();
       showZaDarkToast(next ? 'Đã bật Tự động sao lưu' : 'Đã tắt Tự động sao lưu');
     });
 
-    pop.querySelector('#zdc-menu-choose-backup').addEventListener('click', () => {
-      sendToMain('save-choose-backup-folder', {})
-        .then((res) => {
-          if (res && !res.canceled && res.path) {
-            const label = pop.querySelector('#zdc-backup-folder-path');
-            if (label) {
-              label.textContent = res.path;
-              label.setAttribute('title', res.path);
-            }
-            lastSavedMsgDigest = '';
-            lastSavedLinkDigest = '';
-            loadedRecallConvs.clear();
-            showZaDarkToast(`Đã chọn thư mục sao lưu: ${res.path}`);
+    pop.querySelector('#zdc-menu-choose-backup').addEventListener('click', selectBackupFolder);
+    async function selectBackupFolder() {
+      try {
+        const res = await sendToMain('save-choose-backup-folder', {});
+        if (res && !res.canceled && res.path) {
+          const label = pop.querySelector('#zdc-backup-folder-path');
+          if (label) {
+            label.textContent = res.path;
+            label.setAttribute('title', res.path);
           }
-        })
-        .catch(() => {});
-    });
+          lastSavedMsgDigest = '';
+          lastSavedLinkDigest = '';
+          backedUpMedia.clear();
+          loadedRecallConvs.clear();
+          localStorage.removeItem(lastBackupKey);
+          renderBackupStatus(false);
+          showZaDarkToast(`Đã chọn thư mục sao lưu: ${res.path}`);
+          return true;
+        }
+      } catch (_) { showZaDarkToast('Không thể chọn thư mục sao lưu'); }
+      return false;
+    }
+
 
     pop.querySelector('#zdc-menu-export').addEventListener('click', () => {
       pop.classList.remove('zdc-open');
@@ -3179,6 +3217,7 @@
     embedZaDarkPopup();
     applyHideState(isHideEnabled());
     applyAutoBackupState(isAutoBackupEnabled());
+    renderBackupStatus();
     applyShowRecalledState(isShowRecalledEnabled());
 
     tab.addEventListener('click', (e) => {

@@ -1,0 +1,14 @@
+name: Backup tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  backup:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --check payload/zadark-custom.js
+      - run: node --test

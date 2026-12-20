@@ -2,6 +2,19 @@
 
 Phiên bản mở rộng cá nhân dành cho Zalo PC trên Windows, phát triển dựa trên mã nguồn và nền tảng của **[ncdai/zadark](https://github.com/ncdai/zadark)**.
 
+## Trước khi cài bản thử nghiệm 1.0.2
+
+Chạy `Cai-ZaDark-CuongTQ.cmd --check` để kiểm tra tương thích trước khi cài. Với Zalo dùng `app.asar`, bộ cài sao lưu tệp chương trình vào `CuongTQ-backup-...` cạnh tệp gốc và chuẩn bị gói mới trước khi đóng Zalo. Bản này dùng để khôi phục chương trình, không chứa lịch sử trò chuyện.
+
+### Chọn nơi lưu
+
+1. Sau khi cài hoặc nâng cấp từ 1.0.1, mở **Tiện ích → Tự động sao lưu**. Tính năng này mặc định tắt. Chọn thư mục và kiểm tra đường dẫn đầy đủ trước khi xác nhận. Thư mục được đồng bộ có thể đưa hội thoại lên đám mây.
+2. Khi chưa chọn, đường dẫn mặc định cho xuất thủ công và bộ nhớ đệm là `Documents\ZaloBackup` trong thư mục người dùng. Thiết lập thư mục riêng trước đó vẫn được giữ. Tắt sao lưu tự động không tắt bộ nhớ đệm tin thu hồi.
+3. Mỗi ID hội thoại có một thư mục `conv-…`. Tên nhóm vẫn hiện khi xuất. Nếu thiếu ID, quá trình sao lưu hội thoại sẽ bỏ qua lượt đó. Kho cũ theo tên vẫn là nguồn riêng khi rà việc. Chọn cả hai nguồn nếu cần lịch sử trước và sau nâng cấp. Kiểm tra thủ công các kho từng trộn nhóm.
+4. Nếu báo lỗi, kiểm tra quyền ghi, dung lượng và các tệp `messages.json`, `links.json`. Sao chép nguyên thư mục trước khi khôi phục. Bản lỗi được giữ nguyên và dữ liệu đang hiển thị sẽ được thử lại ở chu kỳ sau.
+
+Chạy `node --test` bằng Node.js 22 trở lên để kiểm tra với dữ liệu giả.
+
 ## Nguồn gốc và Giấy phép
 
 - Dự án gốc: **[ZaDark](https://github.com/ncdai/zadark)** của tác giả **ncdai** (giấy phép **Mozilla Public License 2.0 — MPL-2.0**).
