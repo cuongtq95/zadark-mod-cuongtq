@@ -12,6 +12,17 @@ Chạy `Cai-ZaDark-CuongTQ.cmd --check` từ thư mục đã giải nén. Bộ c
 | 2 | Gói có bảo vệ và khớp với chương trình | Giữ nguyên Zalo. Dùng `Nhat-Ky-Zalo.cmd` cho thông báo mới và `Ra-Viec-CuongTQ.cmd` cho kho cũ. Đã kiểm tra trên Zalo 26.12.10. |
 | 1 | Không đọc được, sai cấu trúc hoặc gói không khớp | Dừng cài. Kiểm tra bản Zalo gốc trước khi tiếp tục. |
 
+### Lưu chọn lọc với Zalo PC 26.12.10
+
+Đây là cửa sổ phụ trên Windows. Chương trình không tự đọc nội dung trong Zalo và không tự theo dõi clipboard. Chỉ lưu tin và tệp bạn có quyền sao lưu.
+
+1. Mở `Luu-Chon-Loc.cmd` hoặc bấm **Lưu chọn lọc** trong nhật ký. Có thể bật **Ghim trên cùng** và đặt cửa sổ cạnh Zalo.
+2. **Mở kho** để chọn thư mục riêng. Dữ liệu không mã hóa. Nhập tên vào ô bên trái **Tạo hội thoại**, sau đó bấm nút tạo. Nếu hai nhóm trùng tên, tạo riêng và đối chiếu mã sau tên.
+3. Sao chép tin còn hiển thị trong Zalo và dán vào ô nội dung. Chọn **Tôi gửi** cho tin đi hoặc nhập tên người gửi cho tin nhận. Cách này dùng được với nhóm tắt thông báo khi bạn chọn và dán nội dung. Điền giờ gửi theo giờ Việt Nam, ví dụ `20/12/2026 08:30`. Khi bỏ trống, tin vẫn được lưu nhưng không đưa vào kỳ rà việc.
+4. Với ảnh và video, dùng [Lưu về máy của Zalo](https://help.zalo.me/huong-dan/chuyen-muc/nhan-tin-va-goi/nhan-tin/tai-ve-may-luu-My-Documents-cac-anh-video-file-quan-trong-tren-zalo/) khi tệp còn truy cập được. Bấm **Ảnh / video**, chọn một tệp PNG, JPG hoặc MP4 rồi bấm **Lưu vào hội thoại**. Cần codec Windows tương ứng để phát video.
+5. Chọn dòng đã lưu để xem lại, kể cả khi tệp nguồn không còn. Không thể lấy lại tệp chưa lưu sau khi bị thu hồi. Kho lưu riêng bản sao theo SHA-256, lịch sử trong `messages/messages.json`, bản trước trong `messages.json.previous`. Khi muốn xóa toàn bộ dữ liệu của một hội thoại, lưu ý cả thư mục media và bản trước.
+6. Trong `Ra-Viec-CuongTQ.cmd`, chọn đúng thư mục cha đã mở. Gói xuất ghi rõ nguồn thủ công (`source=manual`) và chiều gửi nhận theo lựa chọn của bạn. Gói không chứa dữ liệu nhị phân ảnh/video.
+
 ### Lưu thông báo mới và xem lại nội dung đã lưu
 
 Đã thử trên Zalo PC 26.12.10 ở Windows. Nhật ký là cửa sổ riêng, đọc thông báo do Windows cung cấp qua [UserNotificationListener](https://learn.microsoft.com/en-us/windows/apps/design/shell/tiles-and-notifications/notification-listener). Không sửa Zalo, không yêu cầu đăng nhập lại và không tự chạy khi mở máy. Cần Windows PowerShell 5.1 và quyền đọc thông báo đã được Windows cho phép. Nếu quyền không khả dụng, công cụ dừng.

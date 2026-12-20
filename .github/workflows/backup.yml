@@ -15,3 +15,5 @@ jobs:
       - run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File test/compat.ps1
       - run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File test/notifications.ps1
       - run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File Nhat-Ky-Zalo.ps1 -CheckOnly
+      - run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File test/selected.ps1
+      - run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File Luu-Chon-Loc.ps1 -CheckOnly

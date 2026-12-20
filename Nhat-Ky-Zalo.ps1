@@ -23,6 +23,7 @@ Add-Type -AssemblyName PresentationFramework, System.Windows.Forms
     <Button Name="Start" Content="Bắt đầu" Background="#075E79" Foreground="White" IsEnabled="False"/>
     <Button Name="Stop" Content="Dừng" IsEnabled="False"/>
     <Button Name="Reload" Content="Đọc lại" IsEnabled="False"/>
+    <Button Name="Selected" Content="Lưu chọn lọc" ToolTip="Tin gửi đi, nhóm tắt thông báo và tệp đã tải"/>
    </StackPanel>
    <TextBlock Name="Folder" Margin="0,10,0,0" TextWrapping="Wrap" Text="Chưa chọn nơi lưu. Tệp JSON không mã hóa. Tránh thư mục chia sẻ hoặc đồng bộ."/>
    <TextBlock Name="Status" Margin="0,6,0,15" Foreground="#075E79" FontWeight="SemiBold" TextWrapping="Wrap" Text="Đang tắt • Đóng cửa sổ để kết thúc phiên."/>
@@ -44,7 +45,7 @@ Add-Type -AssemblyName PresentationFramework, System.Windows.Forms
 "@
 $window = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($markup))
 $ui = @{}
-foreach ($name in 'Choose','Start','Stop','Reload','Folder','Status','Search','History','Detail') {
+foreach ($name in 'Choose','Start','Stop','Reload','Selected','Folder','Status','Search','History','Detail') {
     $ui[$name] = $window.FindName($name)
     if (!$ui[$name]) { throw "Thiếu thành phần $name" }
 }
@@ -86,6 +87,11 @@ function Stop-Session {
     $ui.Start.IsEnabled = [bool]$state.Directory
     Show-Status
 }
+$ui.Selected.Add_Click({
+    $scriptPath=Join-Path $PSScriptRoot 'Luu-Chon-Loc.ps1'
+    if (!(Test-Path -LiteralPath $scriptPath -PathType Leaf)) { $ui.Status.Text='Thiếu Luu-Chon-Loc.ps1'; return }
+    Start-Process -FilePath "$PSHOME\powershell.exe" -WindowStyle Hidden -ArgumentList @('-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',('"'+$scriptPath+'"'))
+})
 $ui.Choose.Add_Click({
     $picker = [System.Windows.Forms.FolderBrowserDialog]::new()
     $picker.Description = 'Chọn nơi lưu cục bộ. Công cụ sẽ tạo thư mục con ZaloNotifications.'

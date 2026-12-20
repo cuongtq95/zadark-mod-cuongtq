@@ -5,6 +5,12 @@ Kiểm tra sau mỗi lần cập nhật Zalo bằng Cai-ZaDark-CuongTQ.cmd --che
 - Nếu kiểm tra lỗi (mã 1), dừng cài và kiểm tra phiên bản gốc.
 - Nếu tương thích (mã 0), có thể tiếp tục các bước cài tích hợp dưới đây.
 
+Lưu tin gửi đi, nhóm tắt thông báo, ảnh và video đã tải
+- Mở Luu-Chon-Loc.cmd, bấm Mở kho và chọn thư mục riêng. Tạo hoặc chọn đúng hội thoại theo mã. Có thể ghim cửa sổ cạnh Zalo.
+- Dán tin bạn muốn lưu. Chọn Tôi gửi hoặc nhập người gửi. Nhập giờ Việt Nam dd/MM/yyyy HH:mm để tin có mặt trong kỳ rà việc.
+- Nếu cần, chọn Ảnh / video (PNG, JPG, MP4) đã tải từ Zalo. Bấm Lưu vào hội thoại rồi bấm vào dòng đã lưu để xem lại. Dữ liệu lưu dưới dạng không mã hóa.
+- Chỉ xem được bản đã lưu trước khi bị thu hồi. Không tự quét hội thoại. Dùng Ra-Viec-CuongTQ.cmd với cùng thư mục cha để xuất tin đã chọn.
+
 Nhật ký thông báo mới trên Windows (cửa sổ độc lập)
 - Mở Nhat-Ky-Zalo.cmd. Chọn thư mục riêng trên máy rồi bấm Bắt đầu và xác nhận. Chỉ chạy khi cửa sổ mở. Dừng hoặc đóng để kết thúc.
 - Dữ liệu lưu dưới dạng JSON không mã hóa trong thư mục con ZaloNotifications. Không chọn thư mục đồng bộ hoặc dùng chung nếu muốn giữ riêng. Chỉ lưu khi có quyền lưu nội dung này.
