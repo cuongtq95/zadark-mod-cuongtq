@@ -150,8 +150,8 @@ function buildWorkExport(inventory, selectedIds, { days, aliases, now = Date.now
           timePrecision: item.precision,
           ...(item.label ? { timeAsShown: item.label } : {}),
           sender,
-          fromMe: row.source === 'manual' ? row.fromMe === true : sender === 'Tôi',
-          ...(row.source === 'manual' ? { source: 'manual', savedAt: row.savedAt } : {}),
+          fromMe: ['manual', 'oa'].includes(row.source) ? row.fromMe === true : sender === 'Tôi',
+          ...(['manual', 'oa'].includes(row.source) ? { source: row.source, savedAt: row.savedAt } : {}),
           kind,
           text: row.content
         };

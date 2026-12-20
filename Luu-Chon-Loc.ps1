@@ -1,4 +1,4 @@
-﻿param([switch]$CheckOnly,[string]$TestMedia)
+﻿param([switch]$CheckOnly,[string]$TestMedia,[string]$TestInbox)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\Selected-Archive.ps1"
 Add-Type -AssemblyName PresentationFramework, System.Windows.Forms
@@ -66,7 +66,7 @@ function Load-Items {
     if (!$state.Folder) { return }
     $chat=Get-SelectedChat $state.Folder
     $ui.History.ItemsSource=@(foreach ($row in ($chat.messages | Sort-Object savedAt -Descending)) {
-        $date=if ($row.time) { $row.time } else { 'Chưa rõ giờ' }
+        $date=if ($row.timestamp -and !$row.time) { [DateTimeOffset]::FromUnixTimeMilliseconds([long]$row.timestamp).ToOffset([TimeSpan]::FromHours(7)).ToString('dd/MM/yyyy HH:mm') } elseif ($row.time) { $row.time } else { 'Chưa rõ giờ' }
         [pscustomobject]@{Label="$date  ·  $($row.sender)  ·  " + ($row.content -replace '\s+',' '); Row=$row}
     })
 }
@@ -75,11 +75,11 @@ function Load-Chats([string]$Selected) {
     $ui.Chats.ItemsSource=$null
     Load-Items
     $bad=0
-    $ui.Chats.ItemsSource=@(foreach ($dir in Get-ChildItem -LiteralPath $state.Root -Directory -Filter 'manual-*') {
+    $ui.Chats.ItemsSource=@(foreach ($dir in Get-ChildItem -LiteralPath $state.Root -Directory | Where-Object { $_.Name -match '^(auto|manual)-[0-9a-f]{32}$' }) {
         try {
             $folder=Join-Path $dir.FullName 'messages'
             $chat=Get-SelectedChat $folder
-            [pscustomobject]@{Label=$chat.conversation+' · '+$dir.Name.Substring(7,8); Folder=$folder}
+            [pscustomobject]@{Label=$chat.conversation+' · '+($dir.Name.Split('-')[1].Substring(0,8)); Folder=$folder}
         } catch { $bad++ }
     })
     if ($Selected) { $ui.Chats.SelectedItem=$ui.Chats.Items | Where-Object Folder -eq $Selected | Select-Object -First 1 }
@@ -107,7 +107,13 @@ $ui.Create.Add_Click({
     } catch { $ui.Status.Text=$_.Exception.Message }
 })
 $ui.Chats.Add_SelectionChanged({
-    try { $state.Folder=$ui.Chats.SelectedItem.Folder; Load-Items }
+    try {
+        $state.Folder=$ui.Chats.SelectedItem.Folder
+        $auto=$state.Folder -like '*\auto-*\messages'
+        $ui.Save.IsEnabled=!$auto
+        if ($auto) { $ui.Status.Text='Kho tự động chỉ đọc. Mở lại kho để cập nhật danh sách.' }
+        Load-Items
+    }
     catch { $state.Folder=''; $ui.Status.Text=$_.Exception.Message }
 })
 $ui.Attach.Add_Click({
@@ -146,6 +152,35 @@ $ui.Movie.Add_MediaFailed({$state.Failed=$true;$ui.Status.Text='Windows không p
 $ui.Replay.Add_Click({$ui.Movie.Position=[TimeSpan]::Zero;$ui.Movie.Play()})
 $win.Add_Closed({Reset-Preview})
 if ($CheckOnly) {
+    if ($TestInbox) {
+        $win.ShowInTaskbar=$false
+        $win.ShowActivated=$false
+        $win.Opacity=0
+        $ui.Movie.IsMuted=$true
+        $win.Show()
+        $state.Root=(Resolve-Path $TestInbox).Path
+        Load-Chats ''
+        if ($ui.Chats.Items.Count -ne 1) {throw 'Expected one sample archive'}
+        $ui.Chats.SelectedIndex=0
+        if ($ui.Save.IsEnabled -or $ui.History.Items.Count -ne 2) {throw 'Auto archive not read-only or missing rows'}
+        $imageOK=$false
+        $videoOK=$false
+        foreach ($i in 0,1) {
+            $ui.History.SelectedIndex=$i
+            if ($ui.History.SelectedItem.Row.type -eq 'image') {
+                $imageOK=$ui.Photo.Source.PixelWidth -gt 0
+            } else {
+                $limit=[DateTime]::UtcNow.AddSeconds(10)
+                while ([DateTime]::UtcNow -lt $limit -and !$state.Failed -and $ui.Movie.Position.TotalMilliseconds -lt 300) {
+                    [Windows.Forms.Application]::DoEvents()
+                    Start-Sleep -Milliseconds 50
+                }
+                $videoOK=$state.Played -and $ui.Movie.Position.TotalMilliseconds -ge 300
+            }
+        }
+        if (!$imageOK -or !$videoOK) { throw 'Archived media test failed' }
+        Write-Output 'PASS: read-only automatic archive, displayed PNG and played MP4 after source removed'
+    }
     if ($TestMedia) {
         $win.ShowInTaskbar=$false
         $win.ShowActivated=$false

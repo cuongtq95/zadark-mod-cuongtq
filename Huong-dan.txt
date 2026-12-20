@@ -5,6 +5,12 @@ Kiểm tra sau mỗi lần cập nhật Zalo bằng Cai-ZaDark-CuongTQ.cmd --che
 - Nếu kiểm tra lỗi (mã 1), dừng cài và kiểm tra phiên bản gốc.
 - Nếu tương thích (mã 0), có thể tiếp tục các bước cài tích hợp dưới đây.
 
+Sao lưu tự động sau khi thiết lập mỗi phiên (Node.js 22 trở lên)
+- Mở Sao-Luu-Tu-Dong.cmd. Chọn media để lưu các ảnh JPG/PNG và video MP4 mới trong thư mục riêng dành cho tệp Zalo tải về. Không chọn Downloads chung vì công cụ không thể biết ứng dụng tạo tệp.
+- Chọn oa nếu đã có máy chủ OA xác thực và chuẩn hóa sự kiện theo OA-INBOX.md. Chưa nhận trực tiếp webhook từ Zalo.
+- Nhập thư mục nguồn, thư mục đích tách biệt và xác nhận LUU. Dữ liệu không mã hóa. Giữ cửa sổ mở, dừng bằng Ctrl+C. Mở kho đích trong Luu-Chon-Loc.cmd để xem lại.
+- Không tự đọc tin cá nhân, không tự tải ảnh/video từ Zalo. Chỉ giữ được tệp có mặt đủ lâu để sao chép thành công.
+
 Lưu tin gửi đi, nhóm tắt thông báo, ảnh và video đã tải
 - Mở Luu-Chon-Loc.cmd, bấm Mở kho và chọn thư mục riêng. Tạo hoặc chọn đúng hội thoại theo mã. Có thể ghim cửa sổ cạnh Zalo.
 - Dán tin bạn muốn lưu. Chọn Tôi gửi hoặc nhập người gửi. Nhập giờ Việt Nam dd/MM/yyyy HH:mm để tin có mặt trong kỳ rà việc.

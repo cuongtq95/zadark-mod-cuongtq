@@ -13,7 +13,7 @@ function Get-SelectedChat([string]$Folder) {
     $file = Join-Path $Folder 'messages.json'
     $chat = [IO.File]::ReadAllText($file, [Text.UTF8Encoding]::new($false,$true)) | ConvertFrom-Json -ErrorAction Stop
     $id = Split-Path (Split-Path $Folder -Parent) -Leaf
-    if ($id -notmatch '^manual-[0-9a-f]{32}$' -or $chat.conversationId -cne $id -or
+    if ($id -notmatch '^(manual|auto)-[0-9a-f]{32}$' -or $chat.conversationId -cne $id -or
         !$chat.conversation -or $chat.messages -isnot [array] -or $chat.count -ne $chat.messages.Count) {
         throw 'Kho không hợp lệ hoặc sai mã hội thoại. Đã giữ nguyên tệp.'
     }
@@ -82,8 +82,10 @@ function Add-SelectedMessage([string]$Folder, [string]$Text, [string]$Sender, [b
         $date = [DateTime]::ParseExact($SentTime.Trim(),'dd/MM/yyyy HH:mm',[Globalization.CultureInfo]::InvariantCulture)
         $timestamp = [DateTimeOffset]::new($date,[TimeSpan]::FromHours(7)).ToUnixTimeMilliseconds()
     }
+    if ((Split-Path (Split-Path $Folder -Parent) -Leaf) -like 'auto-*') { throw 'Kho tự động chỉ dùng để xem.' }
     $lock = [IO.File]::Open((Join-Path $Folder 'write.lock'),'OpenOrCreate','Write','None')
     try {
+
         $chat = Get-SelectedChat $Folder
         $media = ''
         $type = 'text'
