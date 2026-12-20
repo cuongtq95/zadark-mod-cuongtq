@@ -12,3 +12,4 @@ jobs:
           node-version: 22
       - run: node --check payload/zadark-custom.js
       - run: node --test
+      - run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File test/compat.ps1

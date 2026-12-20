@@ -1,6 +1,11 @@
 Tiện ích CuongTQ cho Zalo PC (Windows)
 
-Yêu cầu: Máy tính đã cài Zalo PC. Không cần cài riêng ZaDark hoặc Node.js (bộ cài tự tích hợp sẵn ZaDark 26.4 nếu Zalo chưa có và tự chọn cách đóng gói phù hợp).
+Kiểm tra sau mỗi lần cập nhật Zalo bằng Cai-ZaDark-CuongTQ.cmd --check.
+- Nếu hiện "Chế độ độc lập" (mã 2), giữ nguyên Zalo. Mở Ra-Viec-CuongTQ.cmd với Node.js 22 trở lên. Chọn kho ZaloBackup đã có, số thứ tự hội thoại, số ngày và thư mục lưu JSON. Không hỗ trợ thu tin mới, khôi phục tin thu hồi hay thay giao diện trong chế độ này.
+- Nếu kiểm tra lỗi (mã 1), dừng cài và kiểm tra phiên bản gốc.
+- Nếu tương thích (mã 0), có thể tiếp tục các bước cài tích hợp dưới đây.
+
+Yêu cầu cho chế độ tích hợp: Máy tính đã cài Zalo PC. Không cần cài riêng ZaDark hoặc Node.js (bộ cài tự tích hợp sẵn ZaDark 26.4 nếu Zalo chưa có và tự chọn cách đóng gói phù hợp).
 
 Cách cài đặt:
 1. Giải nén toàn bộ tệp .zip (Extract All) ra một thư mục riêng, giữ nguyên Install.ps1, asar-patch.js và thư mục payload\. Không bấm chạy trực tiếp bên trong cửa sổ xem tệp nén .zip.

@@ -2,7 +2,31 @@
 
 Phiên bản mở rộng cá nhân dành cho Zalo PC trên Windows, phát triển dựa trên mã nguồn và nền tảng của **[ncdai/zadark](https://github.com/ncdai/zadark)**.
 
-> **Cảnh báo tương thích** — Zalo 26.12.10 dùng tệp `app.asar` đã thoát khi khởi động sau khi cài kèm ZaDark 26.4. Bản gốc chạy lại sau khi khôi phục. Bộ cài này dừng trước khi sửa phiên bản đó. Không dùng gói Preview cũ trên 26.12.10.
+## Chọn cách sử dụng sau mỗi lần Zalo cập nhật
+
+Chạy `Cai-ZaDark-CuongTQ.cmd --check` từ thư mục đã giải nén. Bộ cài chọn phiên bản mới nhất và đọc thông tin [ASAR Integrity của Electron](https://www.electronjs.org/docs/latest/tutorial/asar-integrity) từ tệp chương trình. Nếu Zalo có thông tin này, bộ cài đối chiếu SHA-256 của phần đầu gói trước khi quyết định. Bộ gỡ cũng dùng cùng phép kiểm tra.
+
+| Mã trả về khi kiểm tra | Ý nghĩa | Cách dùng |
+|---|---|---|
+| 0 | Đạt kiểm tra cấu trúc cho tích hợp, chưa bảo đảm mọi tính năng chạy trên bản mới | Đọc thông báo trước khi cài. Đã thử trên Zalo 26.11.12 dùng thư mục app.asar. |
+| 2 | Gói có bảo vệ và khớp với chương trình | Giữ nguyên Zalo, mở `Ra-Viec-CuongTQ.cmd`. Đã kiểm tra trên Zalo 26.12.10. |
+| 1 | Không đọc được, sai cấu trúc hoặc gói không khớp | Dừng cài. Kiểm tra bản Zalo gốc trước khi tiếp tục. |
+
+### Rà việc độc lập trên Windows
+
+1. Dùng Node.js 22 trở lên. Mở `Ra-Viec-CuongTQ.cmd`, kéo thư mục sao lưu vào cửa sổ và nhấn Enter. Chọn thư mục cha có cấu trúc `ZaloBackup/<hội thoại>/messages/messages.json`.
+2. Kiểm tra mã nhận diện của từng hội thoại, nhập số thứ tự như `1,3` hoặc `*` để chọn tất cả. Chọn 7, 14, 30 hoặc 90 ngày và nhập tên thường dùng nếu cần.
+3. Chọn thư mục đích đã có. Công cụ tạo tệp JSON có mã tham chiếu tin nhắn và thống kê nguồn lỗi. Tệp chứa nội dung riêng tư. Chọn nơi lưu phù hợp và tránh thư mục đồng bộ nếu muốn giữ trên máy.
+
+Công cụ đọc kho đã sao lưu, không truy cập tài khoản hay thu tin mới. Chế độ này không thêm giao diện, thông báo, tính năng thu hồi hoặc sao lưu tự động vào Zalo. Không dùng bộ cài cũ để sửa gói có bảo vệ.
+
+Ví dụ chạy từ PowerShell khi đã có hai thư mục nguồn và đích
+
+```powershell
+.\Ra-Viec-CuongTQ.cmd "D:\ZaloBackup" "1,3" 14 "D:\BaoCao"
+```
+
+## Chế độ tích hợp
 
 ### Kiểm tra thu hồi trong Zalo PC
 
@@ -12,7 +36,7 @@ Bản ghi và tệp đa phương tiện được phân biệt theo ID hội tho�
 
 ## Trước khi cài bản thử nghiệm 1.0.2
 
-Chạy `Cai-ZaDark-CuongTQ.cmd --check` để kiểm tra tương thích trước khi cài. Với Zalo dùng `app.asar`, bộ cài sao lưu tệp chương trình vào `CuongTQ-backup-...` cạnh tệp gốc và chuẩn bị gói mới trước khi đóng Zalo. Bản này dùng để khôi phục chương trình, không chứa lịch sử trò chuyện.
+Chạy `Cai-ZaDark-CuongTQ.cmd --check` để kiểm tra tương thích trước khi cài. Với gói `app.asar` đủ điều kiện tích hợp, bộ cài sao lưu tệp chương trình vào `CuongTQ-backup-...` cạnh tệp gốc và chuẩn bị gói mới trước khi đóng Zalo. Bản này dùng để khôi phục chương trình, không chứa lịch sử trò chuyện.
 
 ### Chọn nơi lưu
 

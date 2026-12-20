@@ -138,6 +138,88 @@ function Get-Sha256([string]$Path) {
     }
 }
 
+function Get-AsarPolicy([string]$ExePath, [string]$Archive) {
+    if (!(Test-Path -LiteralPath $ExePath -PathType Leaf)) {
+        throw "Thiếu tệp chương trình để kiểm tra tương thích: $ExePath"
+    }
+    if (!('ZdcResourceReader' -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class ZdcResourceReader {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern IntPtr LoadLibraryEx(string file, IntPtr reserved, uint flags);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern IntPtr FindResource(IntPtr module, string name, string type);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern uint SizeofResource(IntPtr module, IntPtr resource);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern IntPtr LoadResource(IntPtr module, IntPtr resource);
+    [DllImport("kernel32.dll")]
+    static extern IntPtr LockResource(IntPtr resource);
+    [DllImport("kernel32.dll")]
+    static extern bool FreeLibrary(IntPtr module);
+
+    public static string Read(string file) {
+        // LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE: never run application code.
+        IntPtr module = LoadLibraryEx(file, IntPtr.Zero, 0x22);
+        if (module == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try {
+            IntPtr info = FindResource(module, "ElectronAsar", "Integrity");
+            if (info == IntPtr.Zero) {
+                int error = Marshal.GetLastWin32Error();
+                if (error == 1813 || error == 1814) return null;
+                throw new Win32Exception(error);
+            }
+            uint size = SizeofResource(module, info);
+            if (size == 0 || size > 1048576) throw new InvalidOperationException("Invalid integrity resource.");
+            IntPtr data = LockResource(LoadResource(module, info));
+            if (data == IntPtr.Zero) throw new InvalidOperationException("Cannot read integrity resource.");
+            byte[] bytes = new byte[size];
+            Marshal.Copy(data, bytes, 0, bytes.Length);
+            return Encoding.UTF8.GetString(bytes).TrimEnd('\0');
+        } finally { FreeLibrary(module); }
+    }
+}
+"@
+    }
+    $raw = [ZdcResourceReader]::Read($ExePath)
+    if ($null -eq $raw) { return 'NoResource' }
+    return Test-ArchiveMetadata $raw $Archive
+}
+
+function Test-ArchiveMetadata([string]$Raw, [string]$Archive) {
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return 'Unknown' }
+    if (!(Test-Path -LiteralPath $Archive -PathType Leaf)) { return 'Mismatch' }
+    $metadata = $Raw | ConvertFrom-Json
+    $entries = @($metadata | Where-Object { ([string]$_.file).Replace('/', '\') -ieq 'resources\app.asar' })
+    if ($entries.Count -ne 1 -or $entries[0].alg -ne 'SHA256') { return 'Unknown' }
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Archive))
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $reader.BaseStream.Position = 12
+        $length = $reader.ReadUInt32()
+        if (!$length -or $length -gt 67108864) { return 'Unknown' }
+        $header = $reader.ReadBytes($length)
+        if ($header.Length -ne $length) { return 'Mismatch' }
+        $actual = [BitConverter]::ToString($sha.ComputeHash($header)).Replace('-', '')
+        if ($actual -ne $entries[0].value) { return 'Mismatch' }
+        return 'Protected'
+    } finally {
+        $reader.Dispose()
+        $sha.Dispose()
+    }
+}
+
+function Assert-SetupTarget([string]$ExePath, [string]$Archive, [string]$ExpectedExeHash) {
+    if ((Get-Sha256 $ExePath) -ne $ExpectedExeHash -or (Get-AsarPolicy $ExePath $Archive) -ne 'NoResource') {
+        throw 'Zalo đã thay đổi trong khi chuẩn bị. Hãy kiểm tra lại trước khi cài.'
+    }
+}
+
 function Resolve-ZaloVersion([string]$Root, [string]$RequestedVersion) {
     if ($RequestedVersion) {
         return $RequestedVersion
@@ -841,8 +923,17 @@ try {
     }
 
     Show-InstallProgress 15 $(if ($Uninstall) { 'Đang kiểm tra gói đã cài...' } else { 'Đang kiểm tra tương thích Zalo & ZaDark...' })
-    if (!$Uninstall -and $isPackedAsar -and $version -eq '26.12.10') {
-        throw 'Tạm dừng cài bản 1.0.2 trên Zalo 26.12.10 dùng tệp app.asar do lỗi khởi động đã tái hiện. Giữ nguyên Zalo hiện tại.'
+    $exePath = Join-Path $ZaloRoot "Zalo-$version\Zalo.exe"
+    $exeHash = Get-Sha256 $exePath
+    $policy = Get-AsarPolicy $exePath $appPath
+    if ($policy -eq 'Protected') {
+        Write-Host "Zalo $version | ASAR Integrity | SHA-256 khớp với Zalo.exe."
+        Write-Host 'Giữ nguyên Zalo. Dùng Ra-Viec-CuongTQ.cmd để xuất từ kho sao lưu đã có.'
+        if ($CheckOnly) { Write-Host 'Chế độ độc lập. Không hỗ trợ tích hợp trực tiếp.' }
+        exit 2
+    }
+    if ($policy -ne 'NoResource') {
+        throw "Zalo $version | Không xác minh được gói ứng dụng ($policy). Dừng trước khi thay đổi tệp. Kiểm tra lại bản gốc từ Zalo."
     }
     $nodeExe = $null
     $inspectData = $null
@@ -1112,6 +1203,7 @@ try {
             $label = if ($stage) { $stage } else { 'Đang đóng gói app.asar...' }
             Show-InstallProgress $mapped $label
         }
+        Assert-SetupTarget $exePath $appPath $exeHash
         $zaloWasRunning = Stop-ZaloAndWaitForUnlock -Root $ZaloRoot -LockTargetPath $appPath -IsFile $true
         Show-InstallProgress 95 'Đang áp dụng app.asar mới...'
         try {
@@ -1157,6 +1249,7 @@ try {
         }
         [IO.File]::WriteAllLines((Join-Path $backup 'added-files.txt'), $newFiles, $utf8)
 
+        Assert-SetupTarget $exePath $appPath $exeHash
         $zaloWasRunning = Stop-ZaloAndWaitForUnlock -Root $ZaloRoot -LockTargetPath $appPath -IsFile $false
         $removedCustomDir = $false
         try {
