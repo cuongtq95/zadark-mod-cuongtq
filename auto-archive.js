@@ -108,8 +108,12 @@ function parseEvent(file) {
   return e;
 }
 
+function archiveId(namespace) {
+  return 'auto-' + digest(JSON.stringify(namespace)).slice(0,32);
+}
+
 function commit(root, name, namespace, row, file) {
-  const id = 'auto-' + digest(JSON.stringify(namespace)).slice(0,32);
+  const id = archiveId(namespace);
   const parent = folder(path.join(root, id));
   const dir = folder(path.join(parent, 'messages'));
   const lock = path.join(dir, 'write.lock');
@@ -222,4 +226,4 @@ async function main() {
   } finally { rl.close(); }
 }
 if (require.main === module) main().catch(e => {console.error(e.message);process.exitCode=1;});
-module.exports = {createInbox};
+module.exports = {createInbox, archiveId, commit};

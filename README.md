@@ -12,6 +12,18 @@ Chạy `Cai-ZaDark-CuongTQ.cmd --check` từ thư mục đã giải nén. Bộ c
 | 2 | Gói có bảo vệ và khớp với chương trình | Giữ nguyên Zalo. Dùng `Nhat-Ky-Zalo.cmd` cho thông báo mới và `Ra-Viec-CuongTQ.cmd` cho kho cũ. Đã kiểm tra trên Zalo 26.12.10. |
 | 1 | Không đọc được, sai cấu trúc hoặc gói không khớp | Dừng cài. Kiểm tra bản Zalo gốc trước khi tiếp tục. |
 
+### Đồng bộ trực tiếp nhóm OA/GMF qua OpenAPI (thử nghiệm)
+
+Dùng cho nhóm do OA quản lý. Chương trình gọi máy chủ Zalo, không phụ thuộc vào cửa sổ Zalo PC, thiết lập thông báo hay máy chủ webhook riêng. Đây không phải tích hợp vào ứng dụng Zalo PC và không truy cập nhóm cá nhân. Mới kiểm thử với phản hồi API mô phỏng.
+
+1. Cần Node.js 22 trở lên, ứng dụng được OA ủy quyền quản lý thông tin OA và thông tin nhóm, cùng mã các nhóm GMF được phép lưu. Xem [hướng dẫn cấp quyền](https://oa.zalo.me/home/documents/guides/Khoi-tao-ung-dung-va-cap-quyen_117071366476220195).
+2. Mở `Dong-Bo-GMF.cmd`, nhập thư mục kho riêng đã có, sau đó nhập ID nhóm cách nhau bằng dấu phẩy. Tệp lưu không mã hóa. Chỉ nhập `LUU` khi có quyền lưu và đã kiểm tra đường dẫn.
+3. Nhập access token OA trong ô nhập ẩn trên máy. Không gửi token qua chat, không ghi vào mã nguồn hay dòng lệnh. Công cụ dùng token trong phiên để [xác minh OA](https://docs.zaloplatforms.com/docs/OA/quan-ly/quan-ly-thong-tin-oa/lay-thong-tin-zalo-official-account) và [đọc tin GMF](https://docs.zaloplatforms.com/docs/OA/nhom-chat-gmf/quan-ly/group_conversation). Nếu xác thực hoặc gọi API thất bại, kiểm tra quyền và hạn mức trước khi mở lại. Không tự gia hạn token.
+4. Giữ cửa sổ mở, Ctrl+C để dừng. Mỗi lượt đọc tối đa 10 trang, 10 tin/trang/nhóm, nghỉ 60 giây sau mỗi lượt. Chỉ đọc được lịch sử trong phạm vi API trả về. Tin đã biến mất trước khi đọc hoặc ảnh hết hạn có thể không lưu được. Công cụ không phát hiện hay xác nhận thao tác thu hồi.
+5. Mở cùng kho bằng `Luu-Chon-Loc.cmd` để xem hoặc `Ra-Viec-CuongTQ.cmd` để xuất. Tin đi là tin do OA gửi, không suy ra cá nhân vận hành. Công cụ nhận văn bản, đường dẫn có văn bản và ảnh JPEG/PNG tối đa 25 MiB từ URL HTTPS trực tiếp của miền con zdn.vn. Không chuyển token sang máy chủ ảnh, không theo chuyển hướng. Chưa hỗ trợ video qua API này. Ảnh lỗi chờ lần đọc tiếp theo nếu tin còn trong cửa sổ đồng bộ.
+
+Đối với nhóm cá nhân, dùng nhật ký thông báo và sao lưu thư mục như bên dưới. Không có bảo đảm lấy được tin đi, tin nhóm im lặng hay tệp chưa tải.
+
 ### Tự động sao lưu tệp mới và nhận dữ liệu OA
 
 Mở `Sao-Luu-Tu-Dong.cmd` trên Windows có Node.js 22 trở lên. Chọn một chế độ, chọn hai thư mục nguồn và kho đã có, kiểm tra đường dẫn rồi nhập `LUU`. Để cửa sổ mở trong phiên. Dừng bằng Ctrl+C. Không có tác vụ nền khi đóng cửa sổ. Chỉ dùng thư mục riêng có dữ liệu bạn được phép lưu. Tệp đích không mã hóa.

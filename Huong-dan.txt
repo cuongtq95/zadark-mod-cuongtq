@@ -5,6 +5,11 @@ Kiểm tra sau mỗi lần cập nhật Zalo bằng Cai-ZaDark-CuongTQ.cmd --che
 - Nếu kiểm tra lỗi (mã 1), dừng cài và kiểm tra phiên bản gốc.
 - Nếu tương thích (mã 0), có thể tiếp tục các bước cài tích hợp dưới đây.
 
+Nhóm GMF do OA quản lý (thử nghiệm API trực tiếp, không áp dụng nhóm cá nhân)
+- Đọc README.md trước khi dùng. Cần Node.js 22+, quyền thông tin OA và nhóm, mã nhóm và access token OA còn hiệu lực.
+- Mở Dong-Bo-GMF.cmd, chọn kho riêng có sẵn, nhập ID nhóm, xác nhận LUU rồi nhập token tại máy. Không gửi token qua chat. Ctrl+C để dừng.
+- Đọc văn bản và ảnh được API trả về. Không bảo đảm lấy kịp trước thu hồi. Chưa hỗ trợ video GMF. Mới thử với dữ liệu mô phỏng.
+
 Sao lưu tự động sau khi thiết lập mỗi phiên (Node.js 22 trở lên)
 - Mở Sao-Luu-Tu-Dong.cmd. Chọn media để lưu các ảnh JPG/PNG và video MP4 mới trong thư mục riêng dành cho tệp Zalo tải về. Không chọn Downloads chung vì công cụ không thể biết ứng dụng tạo tệp.
 - Chọn oa nếu đã có máy chủ OA xác thực và chuẩn hóa sự kiện theo OA-INBOX.md. Chưa nhận trực tiếp webhook từ Zalo.
