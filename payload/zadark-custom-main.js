@@ -207,24 +207,26 @@ function sanitizeRecallEntryContent(content, type, sender) {
 
 function readRecallCacheFile(backupRoot = resolveBackupRoot()) {
   const filePath = path.join(backupRoot, RECALL_CACHE_FILENAME);
-  if (!fs.existsSync(filePath)) return { entries: {}, notifications: [] };
+  let data;
   try {
-    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return {
-      entries: raw && typeof raw.entries === 'object' && !Array.isArray(raw.entries) ? raw.entries : {},
-      notifications: Array.isArray(raw?.notifications) ? raw.notifications : []
-    };
-  } catch (_) {
-    return { entries: {}, notifications: [] };
+    data = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return { entries: {}, notifications: [] };
+    throw error;
   }
+  const cache = JSON.parse(data);
+  if (!cache?.entries || typeof cache.entries !== 'object' || Array.isArray(cache.entries) ||
+      Object.values(cache.entries).some(row => !row?.id) ||
+      !Array.isArray(cache.notifications) || cache.notifications.some(row => !row?.title || !row.body)) {
+    throw new Error('Bộ nhớ đệm thu hồi không hợp lệ. Đã giữ nguyên tệp.');
+  }
+  return cache;
 }
 
 function writeRecallCacheFile(data, backupRoot = resolveBackupRoot()) {
   fs.mkdirSync(backupRoot, { recursive: true });
   const filePath = path.join(backupRoot, RECALL_CACHE_FILENAME);
-  const tmpPath = `${filePath}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data), 'utf8');
-  fs.renameSync(tmpPath, filePath);
+  replaceArchive(filePath, JSON.stringify(data));
 }
 
 function trimRecallEntries(entriesMap, limit = MAX_RECALL_ENTRIES) {
@@ -241,7 +243,7 @@ function trimRecallEntries(entriesMap, limit = MAX_RECALL_ENTRIES) {
 
 function flushRecallNotifications(backupRoot = resolveBackupRoot()) {
   if (!recallNotifBuffer.length) return;
-  const pending = recallNotifBuffer.splice(0, recallNotifBuffer.length);
+  const pending = recallNotifBuffer.slice();
   try {
     const cache = readRecallCacheFile(backupRoot);
     const seen = new Set(cache.notifications.map(n => `${n.title}|${n.body}|${n.timestamp}`));
@@ -256,6 +258,7 @@ function flushRecallNotifications(backupRoot = resolveBackupRoot()) {
       cache.notifications = cache.notifications.slice(-MAX_RECALL_NOTIFICATIONS);
     }
     writeRecallCacheFile(cache, backupRoot);
+    recallNotifBuffer.splice(0, pending.length);
   } catch (_) {}
 }
 
@@ -1410,12 +1413,20 @@ async function saveMediaBackup(convName, items, backupRoot = resolveBackupRoot()
   return { ...counts, dir: mediaDir };
 }
 
-function findRecallEntryByKeys(entriesObj, id, keys) {
-  if (entriesObj[id]) return { entryId: id, entry: entriesObj[id] };
+function recallKey(convId, id) {
+  return JSON.stringify([String(convId), String(id)]);
+}
+
+function findRecallEntryByKeys(entriesObj, id, keys, convId) {
+  const key = recallKey(convId, id);
+  const direct = entriesObj[key];
+  if (direct && String(direct.convId) === String(convId) && String(direct.id) === id) {
+    return { entryId: key, entry: direct };
+  }
   const keySet = new Set(keys.map(String));
   for (const [eid, entry] of Object.entries(entriesObj)) {
-    if (!entry) continue;
-    if (keySet.has(String(eid))) return { entryId: eid, entry };
+    if (!entry?.convId || String(entry.convId) !== String(convId)) continue;
+    if (keySet.has(String(entry.id))) return { entryId: eid, entry };
     if (Array.isArray(entry.keys) && entry.keys.some(k => keySet.has(String(k)))) {
       return { entryId: eid, entry };
     }
@@ -1428,7 +1439,7 @@ function saveRecallCache(entries, backupRoot = resolveBackupRoot()) {
   const cache = readRecallCacheFile(backupRoot);
   let saved = 0;
   for (const item of entries) {
-    if (!item || !item.id || isRecalledContent(item.content, item.type)) continue;
+    if (!item?.convId || !item.id || isRecalledContent(item.content, item.type)) continue;
     const type = item.type || 'text';
     const cleanContent = sanitizeRecallEntryContent(item.content, type, item.sender);
     const hasMediaData = typeof item.mediaDataUrl === 'string' &&
@@ -1443,7 +1454,8 @@ function saveRecallCache(entries, backupRoot = resolveBackupRoot()) {
       item.domId,
       ...(Array.isArray(item.keys) ? item.keys : [])
     ].filter(Boolean).map(String)));
-    const { entryId: prevId, entry: prev } = findRecallEntryByKeys(cache.entries, id, incomingKeys);
+    const { entryId: prevId, entry: prev } = findRecallEntryByKeys(cache.entries, id, incomingKeys, item.convId);
+    const storageKey = recallKey(item.convId, id);
     const prevMediaDataUrl = typeof prev?.mediaDataUrl === 'string' && SAFE_DATA_IMAGE_RE.test(prev.mediaDataUrl)
       ? prev.mediaDataUrl
       : '';
@@ -1461,10 +1473,10 @@ function saveRecallCache(entries, backupRoot = resolveBackupRoot()) {
       ...incomingKeys,
       ...(Array.isArray(prev?.keys) ? prev.keys : [])
     ].filter(Boolean).map(String)));
-    if (prev && prevId !== id) {
+    if (prev && prevId !== storageKey) {
       delete cache.entries[prevId];
     }
-    cache.entries[id] = {
+    cache.entries[storageKey] = {
       id,
       keys,
       ...(item.domId || prev?.domId ? { domId: item.domId || prev?.domId } : {}),
@@ -1645,18 +1657,18 @@ async function saveCandidateMediaToRecallDir(candidates, destBase, kind, maxByte
   return null;
 }
 
-async function cacheRecallMedia({ id, keys, kind = 'image', url = '', fallbackUrls = [], posterUrl = '' } = {}, backupRoot = resolveBackupRoot()) {
+async function cacheRecallMedia({ id, convId, keys, kind = 'image', url = '', fallbackUrls = [], posterUrl = '' } = {}, backupRoot = resolveBackupRoot()) {
   const cleanId = String(id || '').trim();
   const normalizedKind = kind === 'video' ? 'video' : 'image';
-  if (!cleanId) return { saved: false };
-  const flightKey = `${cleanId}|${normalizedKind}`;
+  if (!cleanId || !convId) return { saved: false };
+  const flightKey = JSON.stringify([backupRoot, convId, cleanId, normalizedKind]);
   if (recallMediaInFlight.has(flightKey)) {
     return recallMediaInFlight.get(flightKey);
   }
   const job = (async () => {
     const mediaDir = path.join(backupRoot, RECALL_MEDIA_DIRNAME);
     fs.mkdirSync(mediaDir, { recursive: true });
-    const safeId = sanitizeName(cleanId, 'media').slice(0, 80);
+    const safeId = require('node:crypto').createHash('sha256').update(recallKey(convId, cleanId)).digest('hex');
     const maxBytes = normalizedKind === 'video' ? MAX_RECALL_VIDEO_BYTES : MAX_RECALL_IMAGE_BYTES;
     const candidates = Array.from(new Set([url, ...(Array.isArray(fallbackUrls) ? fallbackUrls : [])].filter(Boolean)));
     const mainResult = await saveCandidateMediaToRecallDir(
@@ -1691,7 +1703,7 @@ async function cacheRecallMedia({ id, keys, kind = 'image', url = '', fallbackUr
     try {
       const cache = readRecallCacheFile(backupRoot);
       const searchKeys = Array.from(new Set([cleanId, ...(Array.isArray(keys) ? keys : [])].filter(Boolean).map(String)));
-      const { entryId, entry } = findRecallEntryByKeys(cache.entries, cleanId, searchKeys);
+      const { entryId, entry } = findRecallEntryByKeys(cache.entries, cleanId, searchKeys, convId);
       if (entry) {
         if (patch.localMediaPath) entry.localMediaPath = patch.localMediaPath;
         if (patch.localVideoPath) entry.localVideoPath = patch.localVideoPath;
@@ -1733,13 +1745,38 @@ function openLocalRecallFile(filePath, backupRoot = resolveBackupRoot()) {
 
 function readRecallCache(convName = '', convId = '', backupRoot = resolveBackupRoot()) {
   flushRecallNotifications(backupRoot);
+  return readRecallHistory(convName, convId, backupRoot);
+}
+
+// The diagnostic must never flush pending user notifications to its test directory.
+function checkRecall() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zadark-check-'));
+  const file = path.join(root, RECALL_CACHE_FILENAME);
+  try {
+    const entries = ['A', 'B'].map(convId => ({
+      convId, convName: 'Shop', id: '101', keys: ['same'], content: 'Test ' + convId
+    }));
+    saveRecallCache(entries, root);
+    const isolated = entries.every(sample => {
+      const rows = readRecallHistory('Shop', sample.convId, root).entries;
+      return rows.length === 1 && rows[0].content === sample.content;
+    });
+    const broken = '{"entries":';
+    fs.writeFileSync(file, broken);
+    let rejected = false;
+    try { saveRecallCache(entries, root); }
+    catch (error) { rejected = error instanceof SyntaxError; }
+    return { isolated, protectedFile: rejected && fs.readFileSync(file, 'utf8') === broken };
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function readRecallHistory(convName, convId, backupRoot) {
   const cache = readRecallCacheFile(backupRoot);
   const resultMap = new Map();
-  const normConv = convName ? normalizeForMatch(convName) : '';
-
+  if (!convId || convId === 'stranger_box') return { entries: [], notifications: [] };
   const allEntries = Object.values(cache.entries);
-  const matched = [];
-  const recent = [];
   for (const entry of allEntries) {
     if (!entry || isRecalledContent(entry.content, entry.type)) continue;
     const cleanContent = sanitizeRecallEntryContent(entry.content, entry.type, entry.sender);
@@ -1747,14 +1784,9 @@ function readRecallCache(convName = '', convId = '', backupRoot = resolveBackupR
     const normalizedEntry = cleanContent && cleanContent !== entry.content
       ? { ...entry, content: cleanContent }
       : entry;
-    const sameConv = (convId && normalizedEntry.convId === convId) ||
-      (normConv && normalizedEntry.convName && normalizeForMatch(normalizedEntry.convName) === normConv);
-    if (sameConv) matched.push(normalizedEntry);
-    else recent.push(normalizedEntry);
-  }
-  recent.sort((a, b) => (Number(b.savedAt || b.timestamp) || 0) - (Number(a.savedAt || a.timestamp) || 0));
-  for (const entry of [...matched, ...recent.slice(0, 1500)]) {
-    resultMap.set(String(entry.id), entry);
+    if (String(normalizedEntry.convId || '') === String(convId)) {
+      resultMap.set(String(entry.id), normalizedEntry);
+    }
   }
 
   if (convName && convId && convId !== 'stranger_box') {
@@ -1913,6 +1945,9 @@ async function handleBridgeItem(msg, callerUrl) {
     case 'save-recall-cache': return saveRecallCache(payload.entries);
     case 'save-recall-media': return cacheRecallMedia(payload);
     case 'open-local-file': return openLocalRecallFile(payload.filePath);
+    case 'read-recall-check':
+      requireZaloWorkPage(callerUrl);
+      return checkRecall();
     case 'read-recall-cache': return readRecallCache(payload.convName, payload.convId);
     case 'save-conv-meta': return saveConvMetaCache(payload.items);
     case 'read-backup-folder': return getBackupFolderInfo();
@@ -1962,6 +1997,21 @@ if (app && typeof app.on === 'function') {
             : '';
       handleBridgeMessage(msg, contents.getURL());
     });
+
+    if (process.env.ZADARK_CHECK_RECALL === '1') {
+      contents.once('did-finish-load', async () => {
+        try { requireZaloWorkPage(contents.getURL()); } catch (_) { return; }
+        const report = { isolated: false, protectedFile: false, exactTitle: false };
+        try {
+          const result = await contents.executeJavaScript('window.__zdcCheckRecall()');
+          for (const key of Object.keys(report)) report[key] = result?.[key] === true;
+        } catch (_) { report.failed = true; }
+        try {
+          const file = path.join(os.tmpdir(), 'zadark-check-' + process.pid + '.json');
+          fs.writeFileSync(file, JSON.stringify(report), { flag: 'wx' });
+        } catch (_) {}
+      });
+    }
 
     const pollTimer = setInterval(() => {
       if (contents.isDestroyed()) {
@@ -2064,6 +2114,10 @@ if (app && typeof app.on === 'function') {
       ipcMain.handle('@ZaDarkCustom:OPEN_LOCAL_FILE', async (_e, payload) =>
         openLocalRecallFile(payload?.filePath)
       );
+      ipcMain.handle('@ZaDarkCustom:CHECK_RECALL', async event => {
+        requireZaloWorkPage(event.senderFrame?.url);
+        return checkRecall();
+      });
       ipcMain.handle('@ZaDarkCustom:READ_RECALL_CACHE', async (_e, payload) =>
         readRecallCache(payload?.convName, payload?.convId)
       );
@@ -2099,6 +2153,7 @@ module.exports = {
   isPhotoRecallType,
   saveRecallCache,
   readRecallCache,
+  checkRecall,
   cacheRecallMedia,
   openLocalRecallFile,
   detectMediaExt,

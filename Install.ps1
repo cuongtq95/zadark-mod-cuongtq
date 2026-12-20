@@ -841,6 +841,9 @@ try {
     }
 
     Show-InstallProgress 15 $(if ($Uninstall) { 'Đang kiểm tra gói đã cài...' } else { 'Đang kiểm tra tương thích Zalo & ZaDark...' })
+    if (!$Uninstall -and $isPackedAsar -and $version -eq '26.12.10') {
+        throw 'Tạm dừng cài bản 1.0.2 trên Zalo 26.12.10 dùng tệp app.asar do lỗi khởi động đã tái hiện. Giữ nguyên Zalo hiện tại.'
+    }
     $nodeExe = $null
     $inspectData = $null
     $popupViewerText = ''

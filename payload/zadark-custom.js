@@ -352,27 +352,23 @@
 
   function findNotificationFallback(notifications, { convName, sender, timestamp } = {}) {
     if (!Array.isArray(notifications) || notifications.length === 0) return null;
-    const targetNames = [convName, sender]
-      .map(normalizeNameForRecall)
-      .filter(n => n && n !== 'zalo-chat' && n !== 'tôi' && n !== 'người gửi');
-    if (targetNames.length === 0) return null;
+    const target = normalizeNameForRecall(convName);
+    if (!target || target === 'zalo-chat') return null;
     const ts = Number(timestamp) || 0;
+    if (ts <= 0) return null;
     const maxWindowMs = 90000;
     let best = null;
     let bestDiff = Infinity;
     for (const item of notifications) {
-      if (!item || !item.title || !item.body || isRecalledText(item.body)) continue;
-      const normTitle = normalizeNameForRecall(item.title);
-      const matchedName = targetNames.some(name => normTitle === name || normTitle.includes(name) || name.includes(normTitle));
-      if (!matchedName) continue;
+      if (!item?.title || !item.body || isRecalledText(item.body)) continue;
+      const title = normalizeNameForRecall(item.title);
+      const clean = title.replace(/^(?:nhóm|group|cộng đồng|community|người lạ|stranger)\s*:\s*/u, '');
+      if (title !== target && clean !== target) continue;
       const itemTs = Number(item.timestamp) || 0;
-      if (ts > 0 && itemTs > 0) {
-        const diff = Math.abs(ts - itemTs);
-        if (diff <= maxWindowMs && diff < bestDiff) {
-          bestDiff = diff;
-          best = item;
-        }
-      } else if (!best) {
+      if (itemTs <= 0) continue;
+      const diff = Math.abs(ts - itemTs);
+      if (diff <= maxWindowMs && diff < bestDiff) {
+        bestDiff = diff;
         best = item;
       }
     }
@@ -474,6 +470,7 @@
         if (action === 'save-recall-cache') return ipcRenderer.invoke('@ZaDarkCustom:SAVE_RECALL_CACHE', payload);
         if (action === 'save-recall-media') return ipcRenderer.invoke('@ZaDarkCustom:CACHE_RECALL_MEDIA', payload);
         if (action === 'open-local-file') return ipcRenderer.invoke('@ZaDarkCustom:OPEN_LOCAL_FILE', payload);
+        if (action === 'read-recall-check') return ipcRenderer.invoke('@ZaDarkCustom:CHECK_RECALL');
         if (action === 'read-recall-cache') return ipcRenderer.invoke('@ZaDarkCustom:READ_RECALL_CACHE', payload);
         if (action === 'save-conv-meta') return ipcRenderer.invoke('@ZaDarkCustom:SAVE_CONV_META', payload);
         if (action === 'read-backup-folder') return ipcRenderer.invoke('@ZaDarkCustom:GET_BACKUP_FOLDER');
@@ -766,7 +763,7 @@
       }
       if (!content && msgId) content = '[Tin nhắn không có nội dung văn bản]';
 
-      const recalledEntry = (isRecalledNode || isRecalledText(content)) ? lookupRecallRecord(lookupKeys) : null;
+      const recalledEntry = (isRecalledNode || isRecalledText(content)) ? lookupRecallRecord(lookupKeys, curConvId) : null;
       const finalContent = recalledEntry ? recalledEntry.content : content;
       const isRecalledFinal = Boolean(recalledEntry);
       const type = recalledEntry
@@ -1032,6 +1029,7 @@
   let recentNotifications = [];
   const loadedRecallConvs = new Set();
   const pendingRecallSave = new Map();
+  let recallWriteWarning = false;
   let recallLocalSaveTimer = null;
   let recallMainSaveTimer = null;
   let recallScanTimer = null;
@@ -1098,8 +1096,12 @@
     return '';
   }
 
+  function recallKey(convId, id) {
+    return JSON.stringify([String(convId), String(id)]);
+  }
+
   function indexRecallRecord(record) {
-    if (!record || isRecalledText(record.content)) return false;
+    if (!record?.convId || record.convId === 'stranger_box' || isRecalledText(record.content)) return false;
     const type = record.type || 'text';
     const cleanContent = sanitizeRecallContent(record.content, type, record.sender);
     const hasMediaData = typeof record.mediaDataUrl === 'string' && /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i.test(record.mediaDataUrl);
@@ -1118,10 +1120,10 @@
       record.domId,
       ...(Array.isArray(record.keys) ? record.keys : [])
     ].filter(Boolean).map(String)));
-    let prev = recallEntriesById.get(id);
+    let prev = recallEntriesById.get(recallKey(record.convId, id));
     if (!prev) {
       for (const k of keys) {
-        const hit = recallCacheByKey.get(k);
+        const hit = recallCacheByKey.get(recallKey(record.convId, k));
         if (hit) {
           prev = hit;
           break;
@@ -1167,16 +1169,17 @@
       prev.fileName !== next.fileName ||
       prev.keys.length !== next.keys.length;
     if (prev && prev.id !== id) {
-      recallEntriesById.delete(prev.id);
+      recallEntriesById.delete(recallKey(prev.convId, prev.id));
     }
-    recallEntriesById.set(id, next);
-    for (const k of mergedKeys) recallCacheByKey.set(k, next);
+    recallEntriesById.set(recallKey(record.convId, id), next);
+    for (const k of mergedKeys) recallCacheByKey.set(recallKey(record.convId, k), next);
     return changed;
   }
 
-  function lookupRecallRecord(keys) {
+  function lookupRecallRecord(keys, convId) {
+    if (!convId) return null;
     for (const key of keys || []) {
-      const hit = recallCacheByKey.get(String(key));
+      const hit = recallCacheByKey.get(recallKey(convId, key));
       if (hit && (hit.mediaDataUrl || hit.localMediaPath || hit.localVideoPath || (hit.content && !isRecalledText(hit.content)))) return hit;
     }
     return null;
@@ -1215,12 +1218,15 @@
     if (pendingRecallSave.size === 0) return;
     const batch = Array.from(pendingRecallSave.values());
     pendingRecallSave.clear();
-    sendToMain('save-recall-cache', { entries: batch }).catch(() => {});
+    sendToMain('save-recall-cache', { entries: batch }).catch(() => {
+      if (!recallWriteWarning) showZaDarkToast('Không ghi được bộ nhớ đệm thu hồi. Hãy kiểm tra tệp _recall-cache.json.');
+      recallWriteWarning = true;
+    });
   }
 
   function scheduleRecallPersist(record) {
     if (!record) return;
-    pendingRecallSave.set(record.id, record);
+    pendingRecallSave.set(recallKey(record.convId, record.id), record);
     clearTimeout(recallLocalSaveTimer);
     recallLocalSaveTimer = setTimeout(persistLocalRecallCache, 250);
     clearTimeout(recallMainSaveTimer);
@@ -1230,7 +1236,7 @@
   function ensureRecallHistoryLoaded(convName, convId) {
     const cleanName = convName && convName !== 'zalo-chat' ? convName : '';
     const sig = `${convId || ''}|${cleanName}`;
-    if (!cleanName && !convId) return;
+    if (!convId || convId === 'stranger_box') return;
     if (loadedRecallConvs.has(sig)) return;
     loadedRecallConvs.add(sig);
     sendToMain('read-recall-cache', { convName: cleanName, convId: convId || '' })
@@ -1606,15 +1612,15 @@
 
   function ensureRecallJxlDecoded(record) {
     if (!record || !record.id || !isJxlUrl(record.mediaUrl) || record.mediaDataUrl) return;
-    const jobKey = `jxl|${record.id}`;
+    const jobKey = `jxl|${recallKey(record.convId, record.id)}`;
     if (recallMediaJobs.has(jobKey)) return;
     recallMediaJobs.add(jobKey);
     decodeImageToJpegDataUrl(record.mediaUrl)
       .then((decoded) => {
         if (!decoded?.dataUrl) return;
-        const current = recallEntriesById.get(record.id) || record;
+        const current = recallEntriesById.get(recallKey(record.convId, record.id)) || record;
         if (indexRecallRecord({ ...current, mediaDataUrl: decoded.dataUrl })) {
-          scheduleRecallPersist(recallEntriesById.get(record.id));
+          scheduleRecallPersist(recallEntriesById.get(recallKey(record.convId, record.id)));
           scanAndDecorateRecalledMessages();
         }
       })
@@ -1622,9 +1628,9 @@
       .finally(() => recallMediaJobs.delete(jobKey));
   }
 
-  function ensureRecallPhotoCached(primaryId, keys, { mediaUrl = '', fallbackUrls = [] } = {}) {
-    if (!primaryId) return;
-    const jobKey = `img|${primaryId}`;
+  function ensureRecallPhotoCached(convId, primaryId, keys, { mediaUrl = '', fallbackUrls = [] } = {}) {
+    if (!convId || !primaryId) return;
+    const jobKey = `img|${recallKey(convId, primaryId)}`;
     if (recallMediaJobs.has(jobKey)) return;
     recallMediaJobs.add(jobKey);
     const finish = () => recallMediaJobs.delete(jobKey);
@@ -1632,23 +1638,23 @@
       decodeImageToJpegDataUrl(mediaUrl)
         .then((decoded) => {
           if (decoded?.dataUrl) {
-            const cur = recallEntriesById.get(primaryId);
+            const cur = recallEntriesById.get(recallKey(convId, primaryId));
             if (cur && indexRecallRecord({ ...cur, mediaDataUrl: decoded.dataUrl })) {
-              scheduleRecallPersist(recallEntriesById.get(primaryId));
+              scheduleRecallPersist(recallEntriesById.get(recallKey(convId, primaryId)));
             }
             return;
           }
           return sendToMain('save-recall-media', {
-            id: primaryId, keys, kind: 'image', url: mediaUrl, fallbackUrls
+            id: primaryId, convId, keys, kind: 'image', url: mediaUrl, fallbackUrls
           }).then((res) => {
             if (!res?.saved) return;
-            const cur = recallEntriesById.get(primaryId);
+            const cur = recallEntriesById.get(recallKey(convId, primaryId));
             if (cur && indexRecallRecord({
               ...cur,
               ...(res.localMediaPath ? { localMediaPath: res.localMediaPath } : {}),
               ...(res.dataUrl && !cur.mediaDataUrl ? { mediaDataUrl: res.dataUrl } : {})
             })) {
-              scheduleRecallPersist(recallEntriesById.get(primaryId));
+              scheduleRecallPersist(recallEntriesById.get(recallKey(convId, primaryId)));
             }
           });
         })
@@ -1661,41 +1667,41 @@
       return;
     }
     sendToMain('save-recall-media', {
-      id: primaryId, keys, kind: 'image', url: mediaUrl, fallbackUrls
+      id: primaryId, convId, keys, kind: 'image', url: mediaUrl, fallbackUrls
     })
       .then((res) => {
         if (!res?.saved) return;
-        const cur = recallEntriesById.get(primaryId);
+        const cur = recallEntriesById.get(recallKey(convId, primaryId));
         if (cur && indexRecallRecord({
           ...cur,
           ...(res.localMediaPath ? { localMediaPath: res.localMediaPath } : {}),
           ...(res.dataUrl && !cur.mediaDataUrl ? { mediaDataUrl: res.dataUrl } : {})
         })) {
-          scheduleRecallPersist(recallEntriesById.get(primaryId));
+          scheduleRecallPersist(recallEntriesById.get(recallKey(convId, primaryId)));
         }
       })
       .catch(() => {})
       .finally(finish);
   }
 
-  function ensureRecallVideoCached(primaryId, keys, { videoUrl = '', fallbackUrls = [], posterUrl = '' } = {}) {
-    if (!primaryId || (!videoUrl && (!fallbackUrls || fallbackUrls.length === 0))) return;
-    const jobKey = `vid|${primaryId}`;
+  function ensureRecallVideoCached(convId, primaryId, keys, { videoUrl = '', fallbackUrls = [], posterUrl = '' } = {}) {
+    if (!convId || !primaryId || (!videoUrl && (!fallbackUrls || fallbackUrls.length === 0))) return;
+    const jobKey = `vid|${recallKey(convId, primaryId)}`;
     if (recallMediaJobs.has(jobKey)) return;
     recallMediaJobs.add(jobKey);
     sendToMain('save-recall-media', {
-      id: primaryId, keys, kind: 'video', url: videoUrl, fallbackUrls, posterUrl
+      id: primaryId, convId, keys, kind: 'video', url: videoUrl, fallbackUrls, posterUrl
     })
       .then((res) => {
         if (!res?.saved) return;
-        const cur = recallEntriesById.get(primaryId);
+        const cur = recallEntriesById.get(recallKey(convId, primaryId));
         if (cur && indexRecallRecord({
           ...cur,
           ...(res.localVideoPath ? { localVideoPath: res.localVideoPath } : {}),
           ...(res.localMediaPath ? { localMediaPath: res.localMediaPath } : {}),
           ...(res.dataUrl && !cur.mediaDataUrl ? { mediaDataUrl: res.dataUrl } : {})
         })) {
-          scheduleRecallPersist(recallEntriesById.get(primaryId));
+          scheduleRecallPersist(recallEntriesById.get(recallKey(convId, primaryId)));
         }
       })
       .catch(() => {})
@@ -1866,7 +1872,8 @@
     if (!container) return;
 
     const convName = getConversationName();
-    const curConvId = document.body ? document.body.getAttribute('data-current-conv-id') || '' : '';
+    const curConvId = document.body?.getAttribute('data-current-conv-id') || '';
+    const convId = curConvId;
     if (convName && convName !== 'zalo-chat') {
       ensureRecallHistoryLoaded(convName, curConvId);
     }
@@ -1922,7 +1929,7 @@
       if (isRecalled) {
         if (!showEnabled) return;
         const hostEl = undoCard || el.querySelector('.card, .chat-message') || bubble || el;
-        let record = lookupRecallRecord(lookupKeys);
+        let record = lookupRecallRecord(lookupKeys, convId);
         if (!record) {
           record = findNotificationFallback(recentNotifications, { convName, sender, timestamp });
         }
@@ -2003,7 +2010,7 @@
       }
 
       const primaryId = String(msgId || lookupKeys[0]);
-      const existingCached = lookupRecallRecord(lookupKeys);
+      const existingCached = lookupRecallRecord(lookupKeys, convId);
       let imgNode = null;
       if (isPhotoMsg) {
         if (image) {
@@ -2059,9 +2066,9 @@
         }
         if (!mediaUrl && posterUrl && /^(https?:|file:)/i.test(posterUrl)) mediaUrl = posterUrl;
         mediaDataUrl = captureRecallVideoThumbnail(videoEl, posterUrl, (asyncThumb) => {
-          const existingRec = recallEntriesById.get(primaryId);
+          const existingRec = recallEntriesById.get(recallKey(convId, primaryId));
           if (existingRec && !existingRec.mediaDataUrl && indexRecallRecord({ ...existingRec, mediaDataUrl: asyncThumb })) {
-            scheduleRecallPersist(recallEntriesById.get(primaryId));
+            scheduleRecallPersist(recallEntriesById.get(recallKey(convId, primaryId)));
           }
         });
       }
@@ -2084,13 +2091,13 @@
         savedAt: Date.now()
       };
       if (indexRecallRecord(record)) {
-        scheduleRecallPersist(recallEntriesById.get(primaryId));
+        scheduleRecallPersist(recallEntriesById.get(recallKey(convId, primaryId)));
       }
       if (isPhotoMsg && !fileName && !(mediaDataUrl || existingCached?.mediaDataUrl) && !existingCached?.localMediaPath) {
-        ensureRecallPhotoCached(primaryId, lookupKeys, { mediaUrl, fallbackUrls: photoFallbacks });
+        ensureRecallPhotoCached(convId, primaryId, lookupKeys, { mediaUrl, fallbackUrls: photoFallbacks });
       }
       if (isVideoMsg && !fileName && !existingCached?.localVideoPath && (videoUrl || videoFallbacks.length > 0)) {
-        ensureRecallVideoCached(primaryId, lookupKeys, { videoUrl, fallbackUrls: videoFallbacks, posterUrl });
+        ensureRecallVideoCached(convId, primaryId, lookupKeys, { videoUrl, fallbackUrls: videoFallbacks, posterUrl });
       }
     });
   }
@@ -2169,7 +2176,7 @@
     }
 
     const primaryId = String(rawMsg.msgId || rawMsg.cliMsgId || rawMsg.globalMsgId || lookupKeys[0]);
-    const existingCached = lookupRecallRecord(lookupKeys);
+    const existingCached = lookupRecallRecord(lookupKeys, convId);
     const record = {
       id: primaryId,
       keys: lookupKeys,
@@ -2187,13 +2194,13 @@
       savedAt: Date.now()
     };
     if (indexRecallRecord(record)) {
-      scheduleRecallPersist(recallEntriesById.get(primaryId));
+      scheduleRecallPersist(recallEntriesById.get(recallKey(convId, primaryId)));
     }
     if (isPhotoMsg && !fileName && !existingCached?.mediaDataUrl && !existingCached?.localMediaPath && (mediaUrl || photoFallbacks.length > 0)) {
-      ensureRecallPhotoCached(primaryId, lookupKeys, { mediaUrl, fallbackUrls: photoFallbacks });
+      ensureRecallPhotoCached(convId, primaryId, lookupKeys, { mediaUrl, fallbackUrls: photoFallbacks });
     }
     if (isVideoMsg && !fileName && !existingCached?.localVideoPath && (videoUrl || videoFallbacks.length > 0)) {
-      ensureRecallVideoCached(primaryId, lookupKeys, { videoUrl, fallbackUrls: videoFallbacks, posterUrl });
+      ensureRecallVideoCached(convId, primaryId, lookupKeys, { videoUrl, fallbackUrls: videoFallbacks, posterUrl });
     }
     return record;
   }
@@ -2995,6 +3002,12 @@
                   </span>
                   <span class="zdc-switch" id="zdc-switch-recall" data-checked="true"></span>
                 </button>
+                <button type="button" class="zdc-row" id="zdc-check-recall">
+                  <span class="zdc-row-text">Kiểm tra thu hồi
+                    <span class="zdc-row-sub" id="zdc-check-result">Dùng dữ liệu mẫu, không gửi tin nhắn</span>
+                  </span>
+                  <span class="zdc-row-action">Chạy thử</span>
+                </button>
                 <button type="button" class="zdc-row" id="zdc-menu-preview-compact">
                   <span class="zdc-row-text">
                     <span>Xem thử popup gọn</span>
@@ -3099,6 +3112,25 @@
       const next = !isShowRecalledEnabled();
       applyShowRecalledState(next);
       showZaDarkToast(next ? 'Đã bật Xem tin nhắn đã thu hồi' : 'Đã tắt Xem tin nhắn đã thu hồi');
+    });
+
+    pop.querySelector('#zdc-check-recall').addEventListener('click', async event => {
+      const button = event.currentTarget;
+      const label = pop.querySelector('#zdc-check-result');
+      button.disabled = true;
+      label.textContent = 'Đang kiểm tra…';
+      try {
+        const { isolated, protectedFile, exactTitle } = await runRecallCheck();
+        const errors = [];
+        if (!isolated) errors.push('tách nhóm');
+        if (!protectedFile) errors.push('giữ tệp lỗi');
+        if (!exactTitle) errors.push('tên nhóm');
+        label.textContent = errors.length ? 'Lỗi: ' + errors.join(', ') : 'Đạt 3/3 · Tách nhóm, giữ tệp lỗi, khớp tên';
+      } catch (_) {
+        label.textContent = 'Không chạy được kiểm tra. Hãy thử lại.';
+      } finally {
+        button.disabled = false;
+      }
     });
 
     pop.querySelector('#zdc-menu-toggle-backup').addEventListener('click', async () => {
@@ -3262,6 +3294,13 @@
     }
   }
 
+  async function runRecallCheck() {
+    const result = await sendToMain('read-recall-check', {});
+    const sample = [{ title: 'Shop 10', body: 'Mẫu', timestamp: 100000 }];
+    const matches = convName => findNotificationFallback(sample, { convName, timestamp: 100000 });
+    return { ...result, exactTitle: !matches('Shop 1') && Boolean(matches('Shop 10')) };
+  }
+
   function init() {
     installNotificationProxy();
     initNotificationWindowObserver();
@@ -3271,6 +3310,7 @@
     const themeObs = new MutationObserver(syncNativeWindowTheme);
     themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-zadark-theme'] });
 
+    window.__zdcCheckRecall = runRecallCheck;
     loadLocalRecallCache();
     mountSidebarTab();
     installBackgroundMessageHook();

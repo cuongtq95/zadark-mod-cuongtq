@@ -2,6 +2,14 @@
 
 Phiên bản mở rộng cá nhân dành cho Zalo PC trên Windows, phát triển dựa trên mã nguồn và nền tảng của **[ncdai/zadark](https://github.com/ncdai/zadark)**.
 
+> **Cảnh báo tương thích** — Zalo 26.12.10 dùng tệp `app.asar` đã thoát khi khởi động sau khi cài kèm ZaDark 26.4. Bản gốc chạy lại sau khi khôi phục. Bộ cài này dừng trước khi sửa phiên bản đó. Không dùng gói Preview cũ trên 26.12.10.
+
+### Kiểm tra thu hồi trong Zalo PC
+
+Mở **Tiện ích → Kiểm tra thu hồi → Chạy thử**. Ba phép thử dùng dữ liệu mẫu trong thư mục tạm, không gửi tin. Bản sao Zalo 26.11.12 với ZaDark 26.3 đã đạt 3/3 trong tiến trình Zalo. Chưa xác nhận bằng thao tác thu hồi tin thật.
+
+Bản ghi và tệp đa phương tiện được phân biệt theo ID hội thoại và mã tin. Bản ghi cũ thiếu ID vẫn được giữ nhưng không dùng để hiển thị lại. Khi tệp `_recall-cache.json` hỏng, hãy sao chép nguyên tệp trước khi khôi phục. Đối chiếu thông báo chỉ dùng tên đầy đủ sau chuẩn hóa trong khoảng 90 giây. Hai nhóm trùng hẳn tên vẫn có thể khó phân biệt nếu thông báo không kèm ID.
+
 ## Trước khi cài bản thử nghiệm 1.0.2
 
 Chạy `Cai-ZaDark-CuongTQ.cmd --check` để kiểm tra tương thích trước khi cài. Với Zalo dùng `app.asar`, bộ cài sao lưu tệp chương trình vào `CuongTQ-backup-...` cạnh tệp gốc và chuẩn bị gói mới trước khi đóng Zalo. Bản này dùng để khôi phục chương trình, không chứa lịch sử trò chuyện.
