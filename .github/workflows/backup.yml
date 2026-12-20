@@ -13,3 +13,5 @@ jobs:
       - run: node --check payload/zadark-custom.js
       - run: node --test
       - run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File test/compat.ps1
+      - run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File test/notifications.ps1
+      - run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File Nhat-Ky-Zalo.ps1 -CheckOnly

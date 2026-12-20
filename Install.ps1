@@ -928,7 +928,7 @@ try {
     $policy = Get-AsarPolicy $exePath $appPath
     if ($policy -eq 'Protected') {
         Write-Host "Zalo $version | ASAR Integrity | SHA-256 khớp với Zalo.exe."
-        Write-Host 'Giữ nguyên Zalo. Dùng Ra-Viec-CuongTQ.cmd để xuất từ kho sao lưu đã có.'
+        Write-Host 'Giữ nguyên Zalo. Mở Nhat-Ky-Zalo.cmd để lưu thông báo mới hoặc Ra-Viec-CuongTQ.cmd để xuất kho cũ.'
         if ($CheckOnly) { Write-Host 'Chế độ độc lập. Không hỗ trợ tích hợp trực tiếp.' }
         exit 2
     }

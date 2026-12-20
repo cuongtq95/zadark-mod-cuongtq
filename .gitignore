@@ -11,3 +11,5 @@ CuongTQ-uninstall-backup-*
 _recall-cache.json
 _conv-meta-cache.json
 cuongtq-settings.json
+ZaloNotifications/
+toast-*.json

@@ -1,9 +1,15 @@
 Tiện ích CuongTQ cho Zalo PC (Windows)
 
 Kiểm tra sau mỗi lần cập nhật Zalo bằng Cai-ZaDark-CuongTQ.cmd --check.
-- Nếu hiện "Chế độ độc lập" (mã 2), giữ nguyên Zalo. Mở Ra-Viec-CuongTQ.cmd với Node.js 22 trở lên. Chọn kho ZaloBackup đã có, số thứ tự hội thoại, số ngày và thư mục lưu JSON. Không hỗ trợ thu tin mới, khôi phục tin thu hồi hay thay giao diện trong chế độ này.
+- Nếu hiện "Chế độ độc lập" (mã 2), giữ nguyên Zalo. Mở Ra-Viec-CuongTQ.cmd với Node.js 22 trở lên. Chọn kho ZaloBackup đã có, số thứ tự hội thoại, số ngày và thư mục lưu JSON. Công cụ xuất chỉ đọc bản sao đã có.
 - Nếu kiểm tra lỗi (mã 1), dừng cài và kiểm tra phiên bản gốc.
 - Nếu tương thích (mã 0), có thể tiếp tục các bước cài tích hợp dưới đây.
+
+Nhật ký thông báo mới trên Windows (cửa sổ độc lập)
+- Mở Nhat-Ky-Zalo.cmd. Chọn thư mục riêng trên máy rồi bấm Bắt đầu và xác nhận. Chỉ chạy khi cửa sổ mở. Dừng hoặc đóng để kết thúc.
+- Dữ liệu lưu dưới dạng JSON không mã hóa trong thư mục con ZaloNotifications. Không chọn thư mục đồng bộ hoặc dùng chung nếu muốn giữ riêng. Chỉ lưu khi có quyền lưu nội dung này.
+- Mở lại và chọn cùng thư mục cha để tìm và xem thông báo đã lưu, kể cả sau khi tin bị thu hồi. Không cần bật lại thu thập để xem lịch sử.
+- Chỉ lưu được nội dung Windows nhận từ Zalo. Tin ẩn, bị rút gọn hoặc không có thông báo có thể thiếu. Không lấy được nội dung đã mất từ trước. Thông báo biến mất không đồng nghĩa tin đã bị thu hồi.
 
 Yêu cầu cho chế độ tích hợp: Máy tính đã cài Zalo PC. Không cần cài riêng ZaDark hoặc Node.js (bộ cài tự tích hợp sẵn ZaDark 26.4 nếu Zalo chưa có và tự chọn cách đóng gói phù hợp).
 

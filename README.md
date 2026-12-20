@@ -9,8 +9,19 @@ Chạy `Cai-ZaDark-CuongTQ.cmd --check` từ thư mục đã giải nén. Bộ c
 | Mã trả về khi kiểm tra | Ý nghĩa | Cách dùng |
 |---|---|---|
 | 0 | Đạt kiểm tra cấu trúc cho tích hợp, chưa bảo đảm mọi tính năng chạy trên bản mới | Đọc thông báo trước khi cài. Đã thử trên Zalo 26.11.12 dùng thư mục app.asar. |
-| 2 | Gói có bảo vệ và khớp với chương trình | Giữ nguyên Zalo, mở `Ra-Viec-CuongTQ.cmd`. Đã kiểm tra trên Zalo 26.12.10. |
+| 2 | Gói có bảo vệ và khớp với chương trình | Giữ nguyên Zalo. Dùng `Nhat-Ky-Zalo.cmd` cho thông báo mới và `Ra-Viec-CuongTQ.cmd` cho kho cũ. Đã kiểm tra trên Zalo 26.12.10. |
 | 1 | Không đọc được, sai cấu trúc hoặc gói không khớp | Dừng cài. Kiểm tra bản Zalo gốc trước khi tiếp tục. |
+
+### Lưu thông báo mới và xem lại nội dung đã lưu
+
+Đã thử trên Zalo PC 26.12.10 ở Windows. Nhật ký là cửa sổ riêng, đọc thông báo do Windows cung cấp qua [UserNotificationListener](https://learn.microsoft.com/en-us/windows/apps/design/shell/tiles-and-notifications/notification-listener). Không sửa Zalo, không yêu cầu đăng nhập lại và không tự chạy khi mở máy. Cần Windows PowerShell 5.1 và quyền đọc thông báo đã được Windows cho phép. Nếu quyền không khả dụng, công cụ dừng.
+
+1. Giải nén toàn bộ ZIP và chạy `Nhat-Ky-Zalo.cmd`. Bấm **Chọn thư mục**, chọn một thư mục riêng trên máy. Nhật ký tạo thư mục con `ZaloNotifications`. Các tệp JSON chứa văn bản không mã hóa. Không chọn thư mục dùng chung hay đồng bộ nếu không muốn chia sẻ dữ liệu.
+2. Bấm **Bắt đầu** và xác nhận đường dẫn. Cửa sổ phải đang mở, có thể thu nhỏ. Bộ lọc chỉ nhận thông báo có mã ứng dụng `com.vng.zalo` từ thời điểm bắt đầu. **Dừng** hoặc đóng cửa sổ để kết thúc. Mở lại không tự bật.
+3. Để đọc lại, chọn cùng thư mục cha, gõ từ khóa và chọn một dòng. Không cần bấm Bắt đầu để xem bản cũ. Mỗi thông báo có tệp riêng. Đóng nhật ký trước khi tự xóa các tệp không muốn giữ.
+4. Chỉ lưu những gì hiển thị trong thông báo. Tin gửi đi, nhóm tắt thông báo, cửa sổ đang mở, thông báo bị ẩn, gộp, rút gọn hoặc biến mất trong khoảng kiểm tra một giây có thể thiếu nội dung. Không tải tệp đính kèm. Không thể khôi phục tin đã mất trước khi lưu. Thông báo biến mất không chứng minh tin bị thu hồi. Nhật ký không có ID hội thoại đáng tin cậy nên được giữ riêng khỏi kho xuất rà việc.
+
+**Thử lại sau mỗi lần cập nhật Zalo.** Từ PowerShell trong thư mục dự án, chạy `powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File test/notification-live.ps1`. Khi thấy READY, thu nhỏ Zalo và nhờ tài khoản khác gửi đúng `ZDC TEST 102`. Chờ ít nhất 15 giây rồi thu hồi. Chương trình chỉ thử lưu chuỗi cố định với tên giả, kiểm tra đọc lại khi thông báo biến mất và dọn thư mục tạm. Nếu thất bại, kiểm tra xem Windows có nhận được thông báo có nội dung từ Zalo hay không. Không suy diễn khả năng tương thích chỉ từ số phiên bản.
 
 ### Rà việc độc lập trên Windows
 
