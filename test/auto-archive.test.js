@@ -75,3 +75,38 @@ test('OA retries late local attachments, rejects traversal and leaves damaged hi
   assert.equal(fs.readFileSync(file,'utf8'),'{');
   assert.throws(()=>createInbox('media',root,root));
 });
+
+test('media watcher waits for complete files and stops on request', async t => {
+  const {input,root,write}=setup(t);
+  const {monitorMedia}=require('../auto-archive');
+  const {promise,resolve,reject}=Promise.withResolvers();
+  const timer=setTimeout(()=>reject(new Error('No archive after write')),6000);
+  t.after(()=>clearTimeout(timer));
+  write('old.png',png);
+  const stop=monitorMedia(input,root,r=>{ if(r.saved) resolve(r); },reject,()=>{});
+  try {
+    write('sample.png',png.subarray(0,16));
+    await new Promise(done=>setTimeout(done,80));
+    assert.equal(fs.readdirSync(root).length,0);
+    write('sample.png',png);
+    assert.equal((await promise).saved,1);
+  } finally { stop(); }
+  write('after.png',png);
+  await new Promise(done=>setTimeout(done,400));
+  assert.equal(inventoryFor(root).sources[0].count,1);
+});
+
+test('polling recovers when native folder events are unavailable', async t => {
+  const {root,input,write}=setup(t);
+  const {monitorMedia}=require('../auto-archive');
+  t.mock.method(fs,'watch',()=>{throw Error('unsupported')});
+  const {promise,resolve,reject}=Promise.withResolvers();
+  const timer=setTimeout(()=>reject(new Error('Missing fallback')),6500);
+  let warned=false;
+  const stop=monitorMedia(input,root,r=>{ if(r.saved) resolve(r); },reject,()=>{warned=true;});
+  try {
+    assert.ok(warned);
+    write('new.png',png);
+    assert.equal((await promise).saved,1);
+  } finally { stop(); clearTimeout(timer); }
+});

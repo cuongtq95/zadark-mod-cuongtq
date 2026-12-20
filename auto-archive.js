@@ -149,7 +149,7 @@ function commit(root, name, namespace, row, file) {
   }
 }
 
-function createInbox(mode, input, output) {
+function createInbox(mode, input, output, stableMs = 0) {
   if (!['media','oa'].includes(mode)) throw Error('Chọn media hoặc oa');
   const src = fs.realpathSync(input);
   const root = fs.realpathSync(output);
@@ -171,7 +171,13 @@ function createInbox(mode, input, output) {
         const sig = signature(regular(file));
         if (initial && mode === 'media') { known.set(name, sig); continue; }
         if (known.get(name) === sig) continue;
-        if (pending.get(name) !== sig) { pending.set(name, sig); result.pending++; continue; }
+        const candidate = pending.get(name);
+        if (candidate?.sig !== sig) {
+          pending.set(name, {sig, since:performance.now()});
+          result.pending++;
+          continue;
+        }
+        if (performance.now() - candidate.since < stableMs) { result.pending++; continue; }
         let saved;
         if (mode === 'oa') {
           const e = parseEvent(file);
@@ -200,6 +206,44 @@ function createInbox(mode, input, output) {
   return () => scan();
 }
 
+// Coalesce write bursts. Keep polling for missed events and transient read failures.
+function monitorMedia(input, output, onResult, onError, onFallback) {
+  const stableMs = 250;
+  const scan = createInbox('media',input,output,stableMs);
+  let watcher, burst, settle, closed = false;
+  const interval = setInterval(run,1000);
+  function stop() {
+    closed = true;
+    clearInterval(interval);
+    clearTimeout(burst);
+    clearTimeout(settle);
+    watcher?.close();
+  }
+  function run() {
+    if (closed) return;
+    try {
+      const result = scan();
+      onResult(result);
+      if (!closed && result.pending && !settle) {
+        settle = setTimeout(() => { settle = null; run(); }, stableMs + 10);
+      }
+    } catch (error) { stop(); onError(error); }
+  }
+  function fallback() {
+    watcher?.close();
+    if (!closed) onFallback();
+  }
+  try {
+    watcher = fs.watch(input, (_,name) => {
+      if (closed || burst || (name && !mediaPattern.test(name))) return;
+      burst = setTimeout(() => { burst = null; run(); }, 25);
+    });
+    watcher.once('error',fallback);
+  } catch (_) { fallback(); }
+  run();
+  return stop;
+}
+
 async function main() {
   const rl = createInterface({input:process.stdin,output:process.stdout});
   const ask = async prompt => (await rl.question(prompt)).trim().replace(/^"(.*)"$/, '');
@@ -211,19 +255,25 @@ async function main() {
     if (!src || !dst) return;
     console.log('Nguồn: %s\nKho không mã hóa: %s', fs.realpathSync(src), fs.realpathSync(dst));
     if (await ask('Nhập LUU để bắt đầu. Ctrl+C để dừng: ') !== 'LUU') return;
-    const scan = createInbox(mode,src,dst);
-    console.log('Đang chạy. Không tự tải tệp từ máy chủ Zalo. Giữ cửa sổ mở.');
     let errors = 0;
-    setInterval(() => {
-      try {
-        const result = scan();
-        if (result.saved || errors !== result.failed) {
-          console.log('Đã thêm %d • lỗi chờ thử lại %d', result.saved, result.failed);
-          errors = result.failed;
-        }
-      } catch (_) { console.error('Mất kết nối thư mục. Đã dừng.'); process.exit(1); }
-    }, 1000);
+    function report(result) {
+      if (result.saved || errors !== result.failed) {
+        console.log('Đã thêm %d • lỗi chờ thử lại %d', result.saved, result.failed);
+        errors = result.failed;
+      }
+    }
+    function failed() { console.error('Mất kết nối thư mục. Đã dừng.'); process.exitCode=1; }
+    if (mode === 'media') {
+      monitorMedia(src,dst,report,failed,()=>console.warn('Không nhận được sự kiện thư mục. Vẫn quét mỗi giây.'));
+    } else {
+      const scan = createInbox(mode,src,dst);
+      const timer = setInterval(() => {
+        try { report(scan()); }
+        catch (_) { clearInterval(timer); failed(); }
+      },1000);
+    }
+    console.log('Đang chạy. Không tự tải tệp từ máy chủ Zalo. Giữ cửa sổ mở.');
   } finally { rl.close(); }
 }
 if (require.main === module) main().catch(e => {console.error(e.message);process.exitCode=1;});
-module.exports = {createInbox, archiveId, commit};
+module.exports = {createInbox, archiveId, commit, monitorMedia};
