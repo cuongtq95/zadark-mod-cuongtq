@@ -3364,7 +3364,7 @@
 
   function extractConvFiberMeta(row) {
     let node = findReactFiber(row);
-    const out = { convId: '', label: '', labelColor: '', isGroup: null, isCommunity: false, isStranger: false };
+    const out = { convId: '', label: '', labelColor: '', hasLabelField: false, isGroup: null, isCommunity: false, isStranger: false };
     for (let i = 0; i < 12 && node; i++) {
       const props = node.memoizedProps || node.pendingProps;
       if (props && typeof props === 'object') {
@@ -3376,11 +3376,33 @@
           if (typeof props.isGroup === 'boolean') out.isGroup = props.isGroup;
           else if (typeof props.conversation?.isGroup === 'boolean') out.isGroup = props.conversation.isGroup;
         }
-        if (props.isCommunity === true || props.conversation?.isCommunity === true || props.cscType === 'community') {
+        if (
+          props.isCommunity === true ||
+          props.conversation?.isCommunity === true ||
+          props.cscType === 'community' ||
+          props.conversation?.cscType === 'community' ||
+          props.groupType === 2 ||
+          props.conversation?.groupType === 2
+        ) {
           out.isCommunity = true;
         }
-        if (props.isStranger === true || props.type === 'stranger' || props.friendInfo?.isFr === 0) {
+        if (
+          props.isStranger === true ||
+          props.conversation?.isStranger === true ||
+          props.type === 'stranger' ||
+          props.conversation?.type === 'stranger' ||
+          props.isFr === 0 ||
+          props.friendInfo?.isFr === 0 ||
+          props.conversation?.isFr === 0
+        ) {
           out.isStranger = true;
+        }
+        if (
+          Object.prototype.hasOwnProperty.call(props, 'label') ||
+          Object.prototype.hasOwnProperty.call(props, 'labelId') ||
+          Object.prototype.hasOwnProperty.call(props, 'labels')
+        ) {
+          out.hasLabelField = true;
         }
         if (!out.label && props.label && typeof props.label === 'object' && typeof props.label.text === 'string') {
           out.label = props.label.text.trim();
@@ -3445,10 +3467,9 @@
 
       const isGroupById = Boolean(convId && convId.startsWith('g'));
       const isGroup = fiberMeta.isGroup !== null ? fiberMeta.isGroup : isGroupById;
-      const hasCommunityDomIcon = Boolean(
-        titleWrap && titleWrap.children.length > 1 && nameNode && titleWrap.firstElementChild !== nameNode
-      );
-      const isStrangerDom = convId === 'stranger_box' || Boolean(row.querySelector('[data-id*="stranger"], .stranger-icon'));
+      const communityIconEl = titleWrap?.querySelector('[class*="community" i], [data-id*="community" i], [title*="cộng đồng" i], [title*="community" i], img[src*="community" i]');
+      const hasCommunityDomIcon = Boolean(communityIconEl);
+      const isStrangerDom = convId === 'stranger_box' || Boolean(row.querySelector('[data-id*="stranger" i], [class*="stranger" i], [title*="người lạ" i]'));
 
       let category = 'Cá nhân';
       if (isGroup && (fiberMeta.isCommunity || hasCommunityDomIcon)) {
@@ -3475,6 +3496,7 @@
         name,
         label,
         labelColor,
+        ...( !label && fiberMeta.hasLabelField ? { labelCleared: true } : {} ),
         category,
         avatarUrl,
         avatarDataUrl,
@@ -3486,13 +3508,21 @@
     const curName = getConversationName().replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
     if (curName && curName !== 'zalo-chat' && !seen.has(curConvId || curName)) {
       const headerEl = document.getElementById('header');
-      const headerText = headerEl ? headerEl.textContent.replace(/\u00A0/g, ' ') : '';
+      let headerSubText = '';
+      if (headerEl) {
+        const subEl = headerEl.querySelector('.header-subtitle, .header-title-subtitle, .main-title-sub, [class*="subtitle" i]');
+        if (subEl) {
+          headerSubText = subEl.textContent.replace(/\u00A0/g, ' ');
+        } else {
+          headerSubText = headerEl.textContent.replace(/\u00A0/g, ' ').replace(curName, '');
+        }
+      }
       let headerCategory = 'Cá nhân';
-      if (/\b(?:Cộng đồng|Community)\b/i.test(headerText)) {
+      if (/\b(?:Cộng đồng|Community)\b/i.test(headerSubText)) {
         headerCategory = 'Cộng đồng';
-      } else if (/\b(?:Người lạ|Stranger)\b/i.test(headerText)) {
+      } else if (/\b(?:Người lạ|Stranger)\b/i.test(headerSubText)) {
         headerCategory = 'Người lạ';
-      } else if (curConvId.startsWith('g') || /\b(?:thành viên|members?)\b/i.test(headerText)) {
+      } else if (curConvId.startsWith('g') || /\b(?:thành viên|members?)\b/i.test(headerSubText)) {
         headerCategory = 'Nhóm';
       }
       const headerImg = document.querySelector('#header .zavatar img[src], #header img[src]');

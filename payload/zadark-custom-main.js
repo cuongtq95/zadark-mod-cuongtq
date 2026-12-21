@@ -389,11 +389,22 @@ function indexConvMetaEntry(entry) {
   if (!name && !convId) return null;
   const prev = (convId && convMetaById.get(convId)) || (name && convMetaByName.get(normalizeForMatch(name))) || {};
   const hasLabelProp = Object.prototype.hasOwnProperty.call(entry, 'label') && typeof entry.label === 'string';
-  const label = hasLabelProp ? entry.label.trim().slice(0, 80) : (prev.label || '');
-  const labelColor = hasLabelProp
-    ? (typeof entry.labelColor === 'string' && SAFE_COLOR_RE.test(entry.labelColor.trim()) ? entry.labelColor.trim() : '')
-    : (prev.labelColor || '');
-  const category = normalizeCategory(entry.category) || prev.category || (convId.startsWith('g') ? 'Nhóm' : 'Cá nhân');
+  const incomingLabel = hasLabelProp ? entry.label.trim().slice(0, 80) : '';
+  const allowClearLabel = entry.labelCleared === true;
+  const label = incomingLabel || (allowClearLabel ? '' : (prev.label || ''));
+  const labelColor = incomingLabel
+    ? (typeof entry.labelColor === 'string' && SAFE_COLOR_RE.test(entry.labelColor.trim()) ? entry.labelColor.trim() : (prev.labelColor || ''))
+    : (allowClearLabel ? '' : (prev.labelColor || ''));
+  const incomingCategory = normalizeCategory(entry.category);
+  const prevCategory = normalizeCategory(prev.category);
+  let category = incomingCategory || prevCategory || (convId.startsWith('g') ? 'Nhóm' : 'Cá nhân');
+  if (prevCategory === 'Cộng đồng' && incomingCategory === 'Nhóm') {
+    category = 'Cộng đồng';
+  } else if (prevCategory === 'Người lạ' && incomingCategory === 'Cá nhân' && entry.explicitCategory !== true) {
+    category = 'Người lạ';
+  } else if (convId.startsWith('g') && category === 'Cá nhân') {
+    category = prevCategory === 'Cộng đồng' ? 'Cộng đồng' : 'Nhóm';
+  }
   const avatarUrl = typeof entry.avatarUrl === 'string' ? entry.avatarUrl.trim() : (prev.avatarUrl || '');
   const avatarDataUrl = typeof entry.avatarDataUrl === 'string' && SAFE_DATA_IMAGE_RE.test(entry.avatarDataUrl.trim())
     ? entry.avatarDataUrl.trim()
@@ -579,25 +590,35 @@ function parseNotificationTitle(rawTitle) {
   return { cleanTitle: normalized, prefixCategory: '' };
 }
 
+function isGroupMetaEntry(entry) {
+  if (!entry) return false;
+  return entry.category === 'Nhóm' || entry.category === 'Cộng đồng' || String(entry.convId || '').startsWith('g');
+}
+
 function lookupConvMetaByTitle(rawTitle, byNameMap = convMetaByName) {
   const title = String(rawTitle || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
   if (!title || !byNameMap || byNameMap.size === 0) return null;
-  const { cleanTitle } = parseNotificationTitle(title);
+  const { cleanTitle, prefixCategory } = parseNotificationTitle(title);
   for (const candidate of [title, cleanTitle]) {
     if (!candidate) continue;
     const direct = byNameMap.get(normalizeForMatch(candidate));
     if (direct) return direct;
 
-    // Handle patterns like "Sender (Group Name)" or "Sender - Group Name"
+    // Handle patterns like "Sender (Group Name)"
     const paren = candidate.match(/\(([^()]{1,160})\)\s*$/);
     if (paren) {
       const hit = byNameMap.get(normalizeForMatch(paren[1]));
-      if (hit) return hit;
+      if (hit && (isGroupMetaEntry(hit) || prefixCategory === 'Nhóm' || prefixCategory === 'Cộng đồng')) {
+        return hit;
+      }
     }
-    const dashIdx = candidate.lastIndexOf(' - ');
-    if (dashIdx > 0) {
-      const hit = byNameMap.get(normalizeForMatch(candidate.slice(dashIdx + 3)));
-      if (hit) return hit;
+    // Only split on " - " when the title explicitly indicates a group/community prefix
+    if (prefixCategory === 'Nhóm' || prefixCategory === 'Cộng đồng') {
+      const dashIdx = candidate.lastIndexOf(' - ');
+      if (dashIdx > 0) {
+        const hit = byNameMap.get(normalizeForMatch(candidate.slice(dashIdx + 3)));
+        if (hit && isGroupMetaEntry(hit)) return hit;
+      }
     }
   }
   return null;
@@ -610,11 +631,14 @@ function resolveCompactPopupDisplay(options = {}, byNameMap = convMetaByName) {
   const displayTitle = (meta?.name || cleanTitle || 'Zalo').slice(0, 200);
   const hasGroupBodySender = rawBody && rawBody !== MASKED_BODY && /^[^:\r\n]{1,40}:\s+\S/.test(rawBody);
   const fallbackCategory = hasGroupBodySender ? 'Nhóm' : 'Cá nhân';
+  const metaCategory = normalizeCategory(meta?.category);
   let category = '';
   if (prefixCategory === 'Cộng đồng' || prefixCategory === 'Người lạ') {
     category = prefixCategory;
+  } else if (prefixCategory === 'Nhóm') {
+    category = metaCategory === 'Cộng đồng' ? 'Cộng đồng' : 'Nhóm';
   } else {
-    category = normalizeCategory(meta?.category) || prefixCategory || fallbackCategory;
+    category = metaCategory || fallbackCategory;
   }
   const label = meta?.label ? String(meta.label).trim() : '';
   const displaySub = (label || category).slice(0, 120);
