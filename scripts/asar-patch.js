@@ -369,7 +369,7 @@ function main() {
     cmdPatch(args[1], args[2], args[3], emitProgress);
     return;
   }
-  throw new Error('Cú pháp: node asar-patch.js <inspect|patch> ...');
+  throw new Error('Cú pháp: node scripts/asar-patch.js <inspect|patch> ...');
 }
 
 main();

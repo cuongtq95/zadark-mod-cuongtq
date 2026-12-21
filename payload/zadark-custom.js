@@ -10,7 +10,9 @@
   const STORAGE_KEY_AUTOBACKUP = '@ZaDarkCustom:AUTO_BACKUP';
   const STORAGE_KEY_RECALL = '@ZaDarkCustom:SHOW_RECALLED';
   const STORAGE_KEY_RECALL_CACHE = '@ZaDarkCustom:RECALL_CACHE_V1';
-  const MAX_LOCAL_RECALL_CACHE = 2000;
+  const MAX_LOCAL_RECALL_CACHE = 500;
+  const MAX_LOCAL_INLINE_DATA_URLS = 20;
+  const MAX_MEMORY_RECALL_ENTRIES = 1000;
   const RECALLED_TEXT_RE = /^(Tin nhắn đã được thu hồi|Message recalled|Message has been recalled)$/i;
   const REACTION_BAR_RE = /\/-strong\/-heart(?::>|:o|:-\(\(|:-h|\s|\d{1,2}:\d{2})*/gi;
   const PHOTO_SEL = '.chat-message-picture, .card--picture, .card--photo, .card--image, .photo-message, .image-message, .card--group-photo__row__item__img, [data-z-element-type="image"], .card--sticker';
@@ -1129,11 +1131,13 @@
       }
     }
     const mergedKeys = Array.from(new Set([...(prev?.keys || []), ...keys]));
-    const nextMediaDataUrl = hasMediaData ? record.mediaDataUrl : (prev?.mediaDataUrl || '');
+    const nextLocalMediaPath = hasLocalImg ? record.localMediaPath.trim() : (prev?.localMediaPath || '');
+    const nextMediaDataUrl = nextLocalMediaPath
+      ? ''
+      : (hasMediaData ? record.mediaDataUrl : (prev?.mediaDataUrl || ''));
     const nextVideoUrl = (typeof record.videoUrl === 'string' && record.videoUrl.trim())
       ? record.videoUrl.trim()
       : (prev?.videoUrl || '');
-    const nextLocalMediaPath = hasLocalImg ? record.localMediaPath.trim() : (prev?.localMediaPath || '');
     const nextLocalVideoPath = (typeof record.localVideoPath === 'string' && record.localVideoPath.trim())
       ? record.localVideoPath.trim()
       : (prev?.localVideoPath || '');
@@ -1168,9 +1172,23 @@
       prev.keys.length !== next.keys.length;
     if (prev && prev.id !== id) {
       recallEntriesById.delete(prev.id);
+    } else if (recallEntriesById.has(id)) {
+      recallEntriesById.delete(id);
     }
     recallEntriesById.set(id, next);
     for (const k of mergedKeys) recallCacheByKey.set(k, next);
+    while (recallEntriesById.size > MAX_MEMORY_RECALL_ENTRIES) {
+      const oldest = recallEntriesById.entries().next().value;
+      if (!oldest) break;
+      const [oldId, oldRec] = oldest;
+      recallEntriesById.delete(oldId);
+      if (recallCacheByKey.get(oldId) === oldRec) recallCacheByKey.delete(oldId);
+      if (oldRec && Array.isArray(oldRec.keys)) {
+        for (const ok of oldRec.keys) {
+          if (recallCacheByKey.get(ok) === oldRec) recallCacheByKey.delete(ok);
+        }
+      }
+    }
     return changed;
   }
 
@@ -1196,24 +1214,32 @@
       const all = Array.from(recallEntriesById.values());
       all.sort((a, b) => (Number(a.savedAt || a.timestamp) || 0) - (Number(b.savedAt || b.timestamp) || 0));
       const trimmed = all.slice(-MAX_LOCAL_RECALL_CACHE);
-      try {
-        localStorage.setItem(STORAGE_KEY_RECALL_CACHE, JSON.stringify(trimmed));
-      } catch (_) {
-        const compact = trimmed.slice(-500).map((item, idx, arr) => {
-          if (idx < arr.length - 30 && item.mediaDataUrl) {
-            const { mediaDataUrl, ...rest } = item;
-            return rest;
-          }
-          return item;
-        });
-        localStorage.setItem(STORAGE_KEY_RECALL_CACHE, JSON.stringify(compact));
+      let inlineKept = 0;
+      const compact = [];
+      for (let i = trimmed.length - 1; i >= 0; i--) {
+        const item = trimmed[i];
+        if (item.mediaDataUrl && (item.localMediaPath || inlineKept >= MAX_LOCAL_INLINE_DATA_URLS)) {
+          const { mediaDataUrl, ...rest } = item;
+          compact.push(rest);
+        } else {
+          if (item.mediaDataUrl) inlineKept++;
+          compact.push(item);
+        }
       }
+      compact.reverse();
+      localStorage.setItem(STORAGE_KEY_RECALL_CACHE, JSON.stringify(compact));
     } catch (_) {}
   }
 
   function flushMainRecallSave() {
     if (pendingRecallSave.size === 0) return;
-    const batch = Array.from(pendingRecallSave.values());
+    const batch = Array.from(pendingRecallSave.values()).map((item) => {
+      if (item && item.localMediaPath && item.mediaDataUrl) {
+        const { mediaDataUrl, ...rest } = item;
+        return rest;
+      }
+      return item;
+    });
     pendingRecallSave.clear();
     sendToMain('save-recall-cache', { entries: batch }).catch(() => {});
   }
@@ -1222,9 +1248,9 @@
     if (!record) return;
     pendingRecallSave.set(record.id, record);
     clearTimeout(recallLocalSaveTimer);
-    recallLocalSaveTimer = setTimeout(persistLocalRecallCache, 250);
+    recallLocalSaveTimer = setTimeout(persistLocalRecallCache, 2000);
     clearTimeout(recallMainSaveTimer);
-    recallMainSaveTimer = setTimeout(flushMainRecallSave, 600);
+    recallMainSaveTimer = setTimeout(flushMainRecallSave, 3000);
   }
 
   function ensureRecallHistoryLoaded(convName, convId) {
@@ -1933,6 +1959,15 @@
       }
 
       // Live message: capture original content before it can be recalled
+      const existingCached = lookupRecallRecord(lookupKeys);
+      const isLiveVideoQuick = Boolean(isVideoMsgType(reactMsg?.msgType) || el.querySelector(VIDEO_SEL));
+      const isLivePhotoQuick = !isLiveVideoQuick && Boolean(isPhotoMsgType(reactMsg?.msgType) || el.querySelector(PHOTO_SEL));
+      if (existingCached) {
+        if (!isLivePhotoQuick && !isLiveVideoQuick && existingCached.content) return;
+        if (isLivePhotoQuick && (existingCached.mediaDataUrl || existingCached.localMediaPath)) return;
+        if (isLiveVideoQuick && existingCached.localVideoPath && (existingCached.mediaDataUrl || existingCached.localMediaPath)) return;
+      }
+
       const textEl = el.querySelector('[data-component="message-text-content"], .card--text .text, .text-message__text');
       const fileName = getAttachmentName(el);
       const picture = el.querySelector(PHOTO_SEL);
@@ -1973,22 +2008,22 @@
       if (!content && isVideoMsg) content = '[Video]';
       if (!content && isPhotoMsg) content = '[Hình ảnh]';
 
-      let mediaUrl = '';
-      let videoUrl = '';
+      let mediaUrl = existingCached?.mediaUrl || '';
+      let videoUrl = existingCached?.videoUrl || '';
       let posterUrl = '';
       let photoFallbacks = [];
       let videoFallbacks = [];
-      if (reactMsg) {
+      if (reactMsg && (isPhotoMsg || isVideoMsg)) {
         const foundEntries = [];
         collectUrlsFromObject(reactMsg, foundEntries, 0, '');
         const cleanEntries = foundEntries.filter(e => !/zalo-avatar|emoji|sticker|zadark-reaction/i.test(e.url));
         const rankedPhotoUrls = rankUrls(cleanEntries);
-        mediaUrl = rankedPhotoUrls[0] || '';
+        if (!mediaUrl) mediaUrl = rankedPhotoUrls[0] || '';
         photoFallbacks = rankedPhotoUrls.slice(1);
         if (isVideoMsg) {
           const videoElForUrls = video ? (video.tagName === 'VIDEO' ? video : video.querySelector('video')) : null;
           const videoCandidates = extractVideoCandidateUrls(reactMsg, cleanEntries, videoElForUrls);
-          videoUrl = videoCandidates[0] || '';
+          if (!videoUrl) videoUrl = videoCandidates[0] || '';
           videoFallbacks = videoCandidates.slice(1);
           posterUrl = reactMsg.message?.thumbUrl || reactMsg.thumbUrl || reactMsg.thumb || reactMsg.message?.thumb || '';
           if (typeof posterUrl !== 'string' || /zalo-avatar|emoji|sticker/i.test(posterUrl)) posterUrl = '';
@@ -2003,7 +2038,6 @@
       }
 
       const primaryId = String(msgId || lookupKeys[0]);
-      const existingCached = lookupRecallRecord(lookupKeys);
       let imgNode = null;
       if (isPhotoMsg) {
         if (image) {
@@ -2026,7 +2060,8 @@
         }
       }
       let mediaDataUrl = '';
-      if (isPhotoMsg && !fileName) {
+      const hasSavedThumb = Boolean(existingCached?.mediaDataUrl || existingCached?.localMediaPath);
+      if (isPhotoMsg && !fileName && !hasSavedThumb) {
         if (imgNode && imgNode.complete && imgNode.naturalWidth > 0) {
           mediaDataUrl = captureRecallImageThumbnail(imgNode);
         } else if (imgNode && !imgNode.dataset?.zdcRecallLoadHooked) {
@@ -2199,12 +2234,14 @@
   }
 
   const hookedReceiveProtos = new WeakSet();
+  let totalHookedReceiveTargets = 0;
 
   function wrapOnReceiveTarget(target) {
     if (!target || typeof target.onReceiveNewMessages !== 'function' || hookedReceiveProtos.has(target)) {
       return 0;
     }
     hookedReceiveProtos.add(target);
+    totalHookedReceiveTargets++;
     const orig = target.onReceiveNewMessages;
     target.onReceiveNewMessages = function (...args) {
       try {
@@ -2368,7 +2405,7 @@
   }
 
   async function runAutoBackupCycle() {
-    if (!isAutoBackupEnabled() || exporting || autoBackupRunning) return;
+    if (document.hidden || !isAutoBackupEnabled() || exporting || autoBackupRunning) return;
     const convName = getConversationName();
     if (!convName || convName === 'zalo-chat') return;
     autoBackupRunning = true;
@@ -2418,9 +2455,9 @@
   }
 
   function scheduleAutoBackup() {
-    if (!isAutoBackupEnabled()) return;
+    if (document.hidden || !isAutoBackupEnabled()) return;
     clearTimeout(autoBackupTimer);
-    autoBackupTimer = setTimeout(runAutoBackupCycle, 2000);
+    autoBackupTimer = setTimeout(runAutoBackupCycle, 5000);
   }
 
   function historyLoaderVisible(edge) {
@@ -3234,13 +3271,18 @@
 
     loadLocalRecallCache();
     mountSidebarTab();
+    window.addEventListener('beforeunload', () => {
+      flushMainRecallSave();
+    });
     installBackgroundMessageHook();
-    let hookRetries = 0;
-    const hookTimer = setInterval(() => {
-      hookRetries++;
-      installBackgroundMessageHook();
-      if (hookRetries >= 15) clearInterval(hookTimer);
-    }, 2000);
+    if (totalHookedReceiveTargets < 3) {
+      let hookRetries = 0;
+      const hookTimer = setInterval(() => {
+        hookRetries++;
+        installBackgroundMessageHook();
+        if (totalHookedReceiveTargets >= 3 || hookRetries >= 15) clearInterval(hookTimer);
+      }, 2000);
+    }
     document.addEventListener('@ZaDark:CONV_ID_CHANGE', () => {
       scheduleAutoBackup();
       const convId = document.body ? document.body.getAttribute('data-current-conv-id') || '' : '';
@@ -3259,7 +3301,9 @@
         return nodes.length > 0 && nodes.every(isRecallBoxNode);
       });
       if (onlyRecallUi) return;
-      mountSidebarTab();
+      if (!document.getElementById('div_Main_TabZaDarkCustom')) {
+        mountSidebarTab();
+      }
       scheduleAutoBackup();
       scheduleRecallScan();
       scheduleConvMetaSync();
@@ -3272,7 +3316,7 @@
         scheduleConvMetaSync();
       }
     }, true);
-    setInterval(runAutoBackupCycle, 5000);
+    setInterval(runAutoBackupCycle, 15000);
     scheduleAutoBackup();
     scheduleRecallScan();
     scheduleConvMetaSync();
@@ -3347,11 +3391,15 @@
     return out;
   }
 
+  const capturedAvatarThumbCache = new Map();
   function captureAvatarThumbnail(img) {
     if (!img || !img.complete || !(img.naturalWidth > 0)) return '';
     const src = img.currentSrc || img.src || '';
     if (!src || /zalo-avatar|emoji|sticker|zadark-reaction/i.test(src)) return '';
     if (/^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i.test(src)) return src;
+    if (capturedAvatarThumbCache.has(src)) {
+      return capturedAvatarThumbCache.get(src);
+    }
     try {
       const canvas = document.createElement('canvas');
       canvas.width = 40;
@@ -3359,7 +3407,15 @@
       const ctx = canvas.getContext('2d');
       ctx.drawImage(img, 0, 0, 40, 40);
       const dataUrl = canvas.toDataURL('image/png');
-      return /^data:image\/png;base64,/i.test(dataUrl) ? dataUrl : '';
+      if (/^data:image\/png;base64,/i.test(dataUrl)) {
+        capturedAvatarThumbCache.set(src, dataUrl);
+        if (capturedAvatarThumbCache.size > 200) {
+          const oldest = capturedAvatarThumbCache.keys().next().value;
+          if (oldest !== undefined) capturedAvatarThumbCache.delete(oldest);
+        }
+        return dataUrl;
+      }
+      return '';
     } catch (_) {
       return '';
     }
@@ -3468,7 +3524,7 @@
 
   function scheduleConvMetaSync() {
     clearTimeout(convMetaSyncTimer);
-    convMetaSyncTimer = setTimeout(syncConversationMetadata, 1500);
+    convMetaSyncTimer = setTimeout(syncConversationMetadata, 4000);
   }
 
   if (document.readyState === 'loading') {

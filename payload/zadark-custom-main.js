@@ -30,6 +30,7 @@ const FALLBACK_BACKUP_ROOT = path.join(os.homedir(), 'Documents', 'ZaloBackup');
 const RECALL_CACHE_FILENAME = '_recall-cache.json';
 const RECALL_MEDIA_DIRNAME = '_recall-media';
 const MAX_RECALL_ENTRIES = 5000;
+const MAX_RECALL_INLINE_DATA_URLS = 30;
 const MAX_RECALL_NOTIFICATIONS = 500;
 const MAX_RECALL_IMAGE_BYTES = 15 * 1024 * 1024;
 const MAX_RECALL_VIDEO_BYTES = 50 * 1024 * 1024;
@@ -37,6 +38,7 @@ const MAX_RECALL_MEDIA_FILES = 200;
 const MAX_RECALL_MEDIA_TOTAL_BYTES = 400 * 1024 * 1024;
 const CONV_META_FILENAME = '_conv-meta-cache.json';
 const MAX_CONV_META = 1000;
+const MAX_AVATAR_CACHE_ENTRIES = 200;
 const VALID_CONV_CATEGORIES = new Set(['Cộng đồng', 'Nhóm', 'Cá nhân', 'Người lạ']);
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/i;
 const SAFE_COLOR_RE = /^(?:#[0-9a-f]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\))$/i;
@@ -54,6 +56,7 @@ const convMetaById = new Map();
 const avatarDataUrlCache = new Map();
 const avatarFetchInFlight = new Set();
 const recallMediaInFlight = new Map();
+let recallCacheState = null;
 let configuredBackupRoot = '';
 let currentWindowTheme = '';
 
@@ -243,19 +246,29 @@ function flushRecallNotifications(backupRoot = resolveBackupRoot()) {
   if (!recallNotifBuffer.length) return;
   const pending = recallNotifBuffer.splice(0, recallNotifBuffer.length);
   try {
-    const cache = readRecallCacheFile(backupRoot);
-    const seen = new Set(cache.notifications.map(n => `${n.title}|${n.body}|${n.timestamp}`));
+    const normRoot = path.resolve(backupRoot);
+    const state = getRecallCacheState(normRoot);
+    const seen = new Set(state.notifications.map(n => `${n.title}|${n.body}|${n.timestamp}`));
+    let added = 0;
     for (const item of pending) {
       const sig = `${item.title}|${item.body}|${item.timestamp}`;
       if (!seen.has(sig)) {
         seen.add(sig);
-        cache.notifications.push(item);
+        state.notifications.push(item);
+        added++;
       }
     }
-    if (cache.notifications.length > MAX_RECALL_NOTIFICATIONS) {
-      cache.notifications = cache.notifications.slice(-MAX_RECALL_NOTIFICATIONS);
+    if (state.notifications.length > MAX_RECALL_NOTIFICATIONS) {
+      state.notifications = state.notifications.slice(-MAX_RECALL_NOTIFICATIONS);
     }
-    writeRecallCacheFile(cache, backupRoot);
+    if (added > 0) {
+      state.dirty = true;
+      if (normRoot !== path.resolve(resolveBackupRoot())) {
+        flushRecallCacheSync(normRoot);
+      } else {
+        scheduleRecallCacheFlush(state, 3000);
+      }
+    }
   } catch (_) {}
 }
 
@@ -356,6 +369,17 @@ function normalizeCategory(category) {
   return VALID_CONV_CATEGORIES.has(category) ? category : '';
 }
 
+function setAvatarDataUrlCache(url, dataUrl) {
+  if (!url || !dataUrl) return;
+  if (avatarDataUrlCache.has(url)) avatarDataUrlCache.delete(url);
+  avatarDataUrlCache.set(url, dataUrl);
+  while (avatarDataUrlCache.size > MAX_AVATAR_CACHE_ENTRIES) {
+    const oldestKey = avatarDataUrlCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    avatarDataUrlCache.delete(oldestKey);
+  }
+}
+
 function indexConvMetaEntry(entry) {
   if (!entry || typeof entry !== 'object') return null;
   const name = typeof entry.name === 'string'
@@ -387,7 +411,7 @@ function indexConvMetaEntry(entry) {
   if (merged.convId) convMetaById.set(merged.convId, merged);
   if (merged.name) convMetaByName.set(normalizeForMatch(merged.name), merged);
   if (merged.avatarUrl && merged.avatarDataUrl) {
-    avatarDataUrlCache.set(merged.avatarUrl, merged.avatarDataUrl);
+    setAvatarDataUrlCache(merged.avatarUrl, merged.avatarDataUrl);
   }
   return merged;
 }
@@ -421,11 +445,43 @@ function scheduleAvatarPrefetch(url) {
         : 'image/jpeg';
       const dataUrl = `data:${mime};base64,${source.buffer.toString('base64')}`;
       if (SAFE_DATA_IMAGE_RE.test(dataUrl)) {
-        avatarDataUrlCache.set(url, dataUrl);
+        setAvatarDataUrlCache(url, dataUrl);
       }
     })
     .catch(() => {})
     .finally(() => avatarFetchInFlight.delete(url));
+}
+
+let convMetaDirty = false;
+let convMetaFlushTimer = null;
+let convMetaFlushRoot = '';
+
+function flushConvMetaCacheSync(backupRoot) {
+  if (!convMetaDirty) return false;
+  const targetRoot = backupRoot || convMetaFlushRoot || resolveBackupRoot();
+  if (convMetaFlushTimer) {
+    clearTimeout(convMetaFlushTimer);
+    convMetaFlushTimer = null;
+  }
+  const unique = new Map();
+  for (const m of convMetaById.values()) unique.set(m.convId || normalizeForMatch(m.name), m);
+  for (const m of convMetaByName.values()) unique.set(m.convId || normalizeForMatch(m.name), m);
+  let list = Array.from(unique.values());
+  if (list.length > MAX_CONV_META) {
+    list.sort((a, b) => (Number(a.updatedAt) || 0) - (Number(b.updatedAt) || 0));
+    list = list.slice(-MAX_CONV_META);
+  }
+  try {
+    fs.mkdirSync(targetRoot, { recursive: true });
+    const filePath = path.join(targetRoot, CONV_META_FILENAME);
+    const tmpPath = `${filePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify({ updatedAt: new Date().toISOString(), items: list }), 'utf8');
+    fs.renameSync(tmpPath, filePath);
+    convMetaDirty = false;
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 function saveConvMetaCache(items, backupRoot = resolveBackupRoot()) {
@@ -444,21 +500,17 @@ function saveConvMetaCache(items, backupRoot = resolveBackupRoot()) {
     }
   }
   if (saved > 0) {
-    const unique = new Map();
-    for (const m of convMetaById.values()) unique.set(m.convId || normalizeForMatch(m.name), m);
-    for (const m of convMetaByName.values()) unique.set(m.convId || normalizeForMatch(m.name), m);
-    let list = Array.from(unique.values());
-    if (list.length > MAX_CONV_META) {
-      list.sort((a, b) => (Number(a.updatedAt) || 0) - (Number(b.updatedAt) || 0));
-      list = list.slice(-MAX_CONV_META);
+    const normRoot = path.resolve(backupRoot);
+    convMetaDirty = true;
+    convMetaFlushRoot = normRoot;
+    if (normRoot !== path.resolve(resolveBackupRoot())) {
+      flushConvMetaCacheSync(normRoot);
+    } else if (!convMetaFlushTimer) {
+      convMetaFlushTimer = setTimeout(() => {
+        convMetaFlushTimer = null;
+        flushConvMetaCacheSync(convMetaFlushRoot);
+      }, 3000);
     }
-    try {
-      fs.mkdirSync(backupRoot, { recursive: true });
-      const filePath = path.join(backupRoot, CONV_META_FILENAME);
-      const tmpPath = `${filePath}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify({ updatedAt: new Date().toISOString(), items: list }), 'utf8');
-      fs.renameSync(tmpPath, filePath);
-    } catch (_) {}
   }
   return { saved, total: convMetaByName.size };
 }
@@ -592,14 +644,38 @@ function compactNotificationBounds(workArea) {
   };
 }
 
-function restoreZaloWindow() {
-  const main = electron.BrowserWindow.getAllWindows().find(window =>
+function findMainZaloWindow() {
+  if (!electron.BrowserWindow || typeof electron.BrowserWindow.getAllWindows !== 'function') return null;
+  return electron.BrowserWindow.getAllWindows().find(window =>
     !window.isDestroyed() && /^file:\/\/\/.*\/pc-dist\/index\.html(?:[?#]|$)/i.test(window.webContents.getURL())
-  );
-  if (!main) return;
-  if (main.isMinimized()) main.restore();
-  if (!main.isVisible()) main.show();
-  main.focus();
+  ) || null;
+}
+
+function restoreZaloWindow() {
+  const main = findMainZaloWindow();
+  if (!main) return null;
+  try {
+    applyWindowThemeToWindow(main);
+    if (main.isMinimized()) main.restore();
+    if (!main.isVisible()) main.show();
+    if (typeof main.moveTop === 'function') main.moveTop();
+    const wasOnTop = typeof main.isAlwaysOnTop === 'function' ? main.isAlwaysOnTop() : false;
+    if (!wasOnTop && typeof main.setAlwaysOnTop === 'function') {
+      main.setAlwaysOnTop(true);
+      main.focus();
+      setTimeout(() => {
+        if (!main.isDestroyed() && !wasOnTop) {
+          try { main.setAlwaysOnTop(false); } catch (_) {}
+        }
+      }, 60);
+    } else {
+      main.focus();
+    }
+    if (main.webContents && !main.webContents.isDestroyed() && typeof main.webContents.focus === 'function') {
+      main.webContents.focus();
+    }
+  } catch (_) {}
+  return main;
 }
 
 function showCompactNotification(options, callbacks = {}) {
@@ -639,13 +715,22 @@ function showCompactNotification(options, callbacks = {}) {
     if (action === 'resume') startTimer();
     if ((action !== 'open' && action !== 'close') || actionHandled) return;
     actionHandled = true;
+    clearTimeout(timer);
+    if (compactPopup === win) compactPopup = null;
     try {
-      if (action === 'open' && callbacks.click) {
+      if (typeof win.hide === 'function' && !win.isDestroyed()) win.hide();
+    } catch (_) {}
+    try {
+      if (action === 'open') {
+        if (callbacks.click) {
+          try { callbacks.click(); } catch (_) {}
+        }
         restoreZaloWindow();
-        callbacks.click();
       }
     } finally {
-      if (!win.isDestroyed()) win.destroy();
+      setImmediate(() => {
+        if (!win.isDestroyed()) win.destroy();
+      });
     }
   };
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -672,7 +757,9 @@ function showCompactNotification(options, callbacks = {}) {
     *{box-sizing:border-box} html,body{margin:0;width:100%;height:100%;overflow:hidden}
     body{display:flex;align-items:center;border:1px solid #3d5650;background:#162521;color:#f1fff8;font:13px 'Segoe UI',sans-serif}
     a{color:inherit;text-decoration:none} a:focus-visible{outline:1px solid #68e5b3;outline-offset:-2px}
-    .message{display:flex;align-items:center;gap:10px;min-width:0;flex:1;height:100%;padding:0 0 0 10px}
+    .message{display:flex;align-items:center;gap:10px;min-width:0;flex:1;height:100%;padding:0 0 0 10px;cursor:pointer;transition:background .1s ease}
+    .message:hover{background:#1d302b}
+    .message:active{background:#233b34}
     .brand{display:grid;place-items:center;width:36px;height:36px;border-radius:10px;background:#28594a;color:#b9ffe1;font-size:14px;font-weight:700;flex:none}
     .avatar{display:block;width:36px;height:36px;border-radius:10px;object-fit:cover;flex:none;background:#28594a;border:1px solid rgba(255,255,255,0.12)}
     .copy{min-width:0;flex:1}
@@ -1408,10 +1495,127 @@ async function saveMediaBackup(convName, items, backupRoot = resolveBackupRoot()
   return { ...counts, dir: mediaDir };
 }
 
-function findRecallEntryByKeys(entriesObj, id, keys) {
-  if (entriesObj[id]) return { entryId: id, entry: entriesObj[id] };
+function indexRecallEntryKeys(state, entryId, entry) {
+  if (!state || !entry) return;
+  state.keyIndex.set(String(entryId), entryId);
+  if (Array.isArray(entry.keys)) {
+    for (const k of entry.keys) {
+      if (k !== undefined && k !== null && String(k)) {
+        state.keyIndex.set(String(k), entryId);
+      }
+    }
+  }
+}
+
+function unindexRecallEntryKeys(state, entryId, entry) {
+  if (!state) return;
+  if (state.keyIndex.get(String(entryId)) === entryId) {
+    state.keyIndex.delete(String(entryId));
+  }
+  if (entry && Array.isArray(entry.keys)) {
+    for (const k of entry.keys) {
+      if (state.keyIndex.get(String(k)) === entryId) {
+        state.keyIndex.delete(String(k));
+      }
+    }
+  }
+}
+
+function compactRecallEntries(entriesObj, limit = MAX_RECALL_ENTRIES, maxInlineDataUrls = MAX_RECALL_INLINE_DATA_URLS) {
+  const arr = Object.entries(entriesObj || {}).filter(([, e]) => e && typeof e === 'object');
+  const origCount = arr.length;
+  arr.sort((a, b) => (Number(b[1].savedAt || b[1].timestamp) || 0) - (Number(a[1].savedAt || a[1].timestamp) || 0));
+  const kept = arr.slice(0, limit);
+  let inlineUsed = 0;
+  let changed = kept.length !== origCount;
+  const out = {};
+  for (const [eid, entry] of kept) {
+    if (entry.mediaDataUrl) {
+      if (entry.localMediaPath || inlineUsed >= maxInlineDataUrls) {
+        const { mediaDataUrl, ...rest } = entry;
+        out[eid] = rest;
+        changed = true;
+        continue;
+      }
+      inlineUsed++;
+    }
+    out[eid] = entry;
+  }
+  return { entries: out, changed };
+}
+
+function getRecallCacheState(backupRoot = resolveBackupRoot()) {
+  const normRoot = path.resolve(backupRoot);
+  if (recallCacheState && recallCacheState.backupRoot === normRoot) {
+    return recallCacheState;
+  }
+  if (recallCacheState && recallCacheState.dirty) {
+    flushRecallCacheSync(recallCacheState.backupRoot);
+  }
+  const raw = readRecallCacheFile(normRoot);
+  const { entries, changed } = compactRecallEntries(raw.entries);
+  const state = {
+    backupRoot: normRoot,
+    entries,
+    keyIndex: new Map(),
+    notifications: Array.isArray(raw.notifications) ? raw.notifications.slice(-MAX_RECALL_NOTIFICATIONS) : [],
+    dirty: changed,
+    flushTimer: null
+  };
+  for (const [eid, entry] of Object.entries(entries)) {
+    indexRecallEntryKeys(state, eid, entry);
+  }
+  recallCacheState = state;
+  if (changed && normRoot === path.resolve(resolveBackupRoot())) {
+    scheduleRecallCacheFlush(state, 500);
+  }
+  return state;
+}
+
+function flushRecallCacheSync(backupRoot) {
+  const state = recallCacheState;
+  if (!state) return false;
+  if (backupRoot && path.resolve(backupRoot) !== state.backupRoot) return false;
+  if (state.flushTimer) {
+    clearTimeout(state.flushTimer);
+    state.flushTimer = null;
+  }
+  if (!state.dirty) return false;
+  try {
+    const compacted = compactRecallEntries(state.entries);
+    state.entries = compacted.entries;
+    writeRecallCacheFile({ entries: state.entries, notifications: state.notifications }, state.backupRoot);
+    state.dirty = false;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function scheduleRecallCacheFlush(state, delayMs = 3000) {
+  if (!state) return;
+  state.dirty = true;
+  if (state.flushTimer) return;
+  state.flushTimer = setTimeout(() => {
+    state.flushTimer = null;
+    flushRecallCacheSync(state.backupRoot);
+  }, delayMs);
+}
+
+function findRecallEntryByKeys(entriesOrState, id, keys) {
+  if (entriesOrState && entriesOrState.keyIndex instanceof Map && entriesOrState.entries) {
+    if (entriesOrState.entries[id]) return { entryId: id, entry: entriesOrState.entries[id] };
+    for (const k of keys) {
+      const hitId = entriesOrState.keyIndex.get(String(k));
+      if (hitId && entriesOrState.entries[hitId]) {
+        return { entryId: hitId, entry: entriesOrState.entries[hitId] };
+      }
+    }
+    return { entryId: id, entry: null };
+  }
+  if (entriesOrState[id]) return { entryId: id, entry: entriesOrState[id] };
   const keySet = new Set(keys.map(String));
-  for (const [eid, entry] of Object.entries(entriesObj)) {
+  for (const [eid, entry] of Object.entries(entriesOrState)) {
     if (!entry) continue;
     if (keySet.has(String(eid))) return { entryId: eid, entry };
     if (Array.isArray(entry.keys) && entry.keys.some(k => keySet.has(String(k)))) {
@@ -1423,7 +1627,8 @@ function findRecallEntryByKeys(entriesObj, id, keys) {
 
 function saveRecallCache(entries, backupRoot = resolveBackupRoot()) {
   if (!Array.isArray(entries) || entries.length === 0) return { saved: 0 };
-  const cache = readRecallCacheFile(backupRoot);
+  const normRoot = path.resolve(backupRoot);
+  const state = getRecallCacheState(normRoot);
   let saved = 0;
   for (const item of entries) {
     if (!item || !item.id || isRecalledContent(item.content, item.type)) continue;
@@ -1441,28 +1646,31 @@ function saveRecallCache(entries, backupRoot = resolveBackupRoot()) {
       item.domId,
       ...(Array.isArray(item.keys) ? item.keys : [])
     ].filter(Boolean).map(String)));
-    const { entryId: prevId, entry: prev } = findRecallEntryByKeys(cache.entries, id, incomingKeys);
-    const prevMediaDataUrl = typeof prev?.mediaDataUrl === 'string' && SAFE_DATA_IMAGE_RE.test(prev.mediaDataUrl)
-      ? prev.mediaDataUrl
-      : '';
-    const nextMediaDataUrl = hasMediaData ? item.mediaDataUrl : prevMediaDataUrl;
-    const nextVideoUrl = (typeof item.videoUrl === 'string' && item.videoUrl.trim())
-      ? item.videoUrl.trim()
-      : (prev?.videoUrl || '');
+    const { entryId: prevId, entry: prev } = findRecallEntryByKeys(state, id, incomingKeys);
     const nextLocalMediaPath = (typeof item.localMediaPath === 'string' && item.localMediaPath.trim())
       ? item.localMediaPath.trim()
       : (prev?.localMediaPath || '');
     const nextLocalVideoPath = (typeof item.localVideoPath === 'string' && item.localVideoPath.trim())
       ? item.localVideoPath.trim()
       : (prev?.localVideoPath || '');
+    const prevMediaDataUrl = typeof prev?.mediaDataUrl === 'string' && SAFE_DATA_IMAGE_RE.test(prev.mediaDataUrl)
+      ? prev.mediaDataUrl
+      : '';
+    const nextMediaDataUrl = nextLocalMediaPath
+      ? ''
+      : (hasMediaData ? item.mediaDataUrl : prevMediaDataUrl);
+    const nextVideoUrl = (typeof item.videoUrl === 'string' && item.videoUrl.trim())
+      ? item.videoUrl.trim()
+      : (prev?.videoUrl || '');
     const keys = Array.from(new Set([
       ...incomingKeys,
       ...(Array.isArray(prev?.keys) ? prev.keys : [])
     ].filter(Boolean).map(String)));
     if (prev && prevId !== id) {
-      delete cache.entries[prevId];
+      unindexRecallEntryKeys(state, prevId, prev);
+      delete state.entries[prevId];
     }
-    cache.entries[id] = {
+    const nextEntry = {
       id,
       keys,
       ...(item.domId || prev?.domId ? { domId: item.domId || prev?.domId } : {}),
@@ -1481,13 +1689,20 @@ function saveRecallCache(entries, backupRoot = resolveBackupRoot()) {
       ...(nextMediaDataUrl ? { mediaDataUrl: nextMediaDataUrl } : {}),
       savedAt: Number(item.savedAt) || Date.now()
     };
+    state.entries[id] = nextEntry;
+    indexRecallEntryKeys(state, id, nextEntry);
     saved++;
   }
   if (saved > 0) {
-    cache.entries = trimRecallEntries(cache.entries, MAX_RECALL_ENTRIES);
-    writeRecallCacheFile(cache, backupRoot);
+    state.dirty = true;
+    const isCustomTestRoot = normRoot !== path.resolve(resolveBackupRoot());
+    if (isCustomTestRoot) {
+      flushRecallCacheSync(normRoot);
+    } else {
+      scheduleRecallCacheFlush(state, 3000);
+    }
   }
-  return { saved, total: Object.keys(cache.entries).length };
+  return { saved, total: Object.keys(state.entries).length };
 }
 
 function resolveLocalFilePath(raw) {
@@ -1687,15 +1902,25 @@ async function cacheRecallMedia({ id, keys, kind = 'image', url = '', fallbackUr
     }
 
     try {
-      const cache = readRecallCacheFile(backupRoot);
+      const normRoot = path.resolve(backupRoot);
+      const state = getRecallCacheState(normRoot);
       const searchKeys = Array.from(new Set([cleanId, ...(Array.isArray(keys) ? keys : [])].filter(Boolean).map(String)));
-      const { entryId, entry } = findRecallEntryByKeys(cache.entries, cleanId, searchKeys);
+      const { entryId, entry } = findRecallEntryByKeys(state, cleanId, searchKeys);
       if (entry) {
-        if (patch.localMediaPath) entry.localMediaPath = patch.localMediaPath;
+        if (patch.localMediaPath) {
+          entry.localMediaPath = patch.localMediaPath;
+          delete entry.mediaDataUrl;
+        }
         if (patch.localVideoPath) entry.localVideoPath = patch.localVideoPath;
-        if (patch.dataUrl && !entry.mediaDataUrl) entry.mediaDataUrl = patch.dataUrl;
-        cache.entries[entryId] = entry;
-        writeRecallCacheFile(cache, backupRoot);
+        if (patch.dataUrl && !entry.localMediaPath && !entry.mediaDataUrl) entry.mediaDataUrl = patch.dataUrl;
+        state.entries[entryId] = entry;
+        indexRecallEntryKeys(state, entryId, entry);
+        state.dirty = true;
+        if (normRoot !== path.resolve(resolveBackupRoot())) {
+          flushRecallCacheSync(normRoot);
+        } else {
+          scheduleRecallCacheFlush(state, 3000);
+        }
       }
     } catch (_) {}
 
@@ -1730,33 +1955,57 @@ function openLocalRecallFile(filePath, backupRoot = resolveBackupRoot()) {
 }
 
 function readRecallCache(convName = '', convId = '', backupRoot = resolveBackupRoot()) {
-  flushRecallNotifications(backupRoot);
-  const cache = readRecallCacheFile(backupRoot);
+  const normRoot = path.resolve(backupRoot);
+  const state = getRecallCacheState(normRoot);
   const resultMap = new Map();
   const normConv = convName ? normalizeForMatch(convName) : '';
+  const hasFilter = Boolean(convId || normConv);
 
-  const allEntries = Object.values(cache.entries);
+  const allEntries = Object.values(state.entries);
   const matched = [];
   const recent = [];
   for (const entry of allEntries) {
     if (!entry || isRecalledContent(entry.content, entry.type)) continue;
     const cleanContent = sanitizeRecallEntryContent(entry.content, entry.type, entry.sender);
     if (!cleanContent && !entry.mediaDataUrl && !entry.localMediaPath && !entry.localVideoPath) continue;
-    const normalizedEntry = cleanContent && cleanContent !== entry.content
+    let normalizedEntry = cleanContent && cleanContent !== entry.content
       ? { ...entry, content: cleanContent }
       : entry;
+    if (normalizedEntry.localMediaPath && normalizedEntry.mediaDataUrl) {
+      const { mediaDataUrl, ...rest } = normalizedEntry;
+      normalizedEntry = rest;
+    }
     const sameConv = (convId && normalizedEntry.convId === convId) ||
       (normConv && normalizedEntry.convName && normalizeForMatch(normalizedEntry.convName) === normConv);
     if (sameConv) matched.push(normalizedEntry);
     else recent.push(normalizedEntry);
   }
-  recent.sort((a, b) => (Number(b.savedAt || b.timestamp) || 0) - (Number(a.savedAt || a.timestamp) || 0));
-  for (const entry of [...matched, ...recent.slice(0, 1500)]) {
-    resultMap.set(String(entry.id), entry);
+  if (hasFilter) {
+    recent.sort((a, b) => (Number(b.savedAt || b.timestamp) || 0) - (Number(a.savedAt || a.timestamp) || 0));
+    const lightweightRecent = recent.slice(0, 50).map((e) => {
+      if (e.mediaDataUrl) {
+        const { mediaDataUrl, ...rest } = e;
+        return rest;
+      }
+      return e;
+    });
+    for (const entry of [...matched, ...lightweightRecent]) {
+      resultMap.set(String(entry.id), entry);
+    }
+  } else {
+    recent.sort((a, b) => (Number(b.savedAt || b.timestamp) || 0) - (Number(a.savedAt || a.timestamp) || 0));
+    for (const entry of recent.slice(0, 100)) {
+      if (entry.mediaDataUrl && entry.localMediaPath) {
+        const { mediaDataUrl, ...rest } = entry;
+        resultMap.set(String(rest.id), rest);
+      } else {
+        resultMap.set(String(entry.id), entry);
+      }
+    }
   }
 
   if (convName) {
-    const folder = resolveConversationDir(backupRoot, convName);
+    const folder = resolveConversationDir(normRoot, convName);
     const archive = readMessagesArchive(path.join(folder, 'messages'));
     if (archive && Array.isArray(archive.messages) &&
         (!archive.conversation || normalizeForMatch(archive.conversation) === normConv)) {
@@ -1783,7 +2032,7 @@ function readRecallCache(convName = '', convId = '', backupRoot = resolveBackupR
 
   return {
     entries: Array.from(resultMap.values()),
-    notifications: cache.notifications.slice(-200)
+    notifications: state.notifications.slice(-200)
   };
 }
 
@@ -1952,12 +2201,18 @@ if (app && typeof app.on === 'function') {
       handleBridgeMessage(msg, contents.getURL());
     });
 
+    let pollInFlight = false;
     const pollTimer = setInterval(() => {
       if (contents.isDestroyed()) {
         clearInterval(pollTimer);
         return;
       }
+      if (pollInFlight) return;
       if (compactPopup && compactPopup.webContents === contents) return;
+      let url = '';
+      try { url = contents.getURL() || ''; } catch (_) {}
+      if (!url || !url.includes('index.html')) return;
+      pollInFlight = true;
       contents
         .executeJavaScript('window.__zdcDrainQueue && window.__zdcDrainQueue()', true)
         .then((items) => {
@@ -1965,10 +2220,16 @@ if (app && typeof app.on === 'function') {
             items.forEach(item => replyToBridgeItem(contents, item).catch(() => {}));
           }
         })
-        .catch(() => {});
-    }, 400);
+        .catch(() => {})
+        .finally(() => { pollInFlight = false; });
+    }, 1500);
 
     contents.once('destroyed', () => clearInterval(pollTimer));
+  });
+
+  app.on('before-quit', () => {
+    flushRecallCacheSync();
+    flushConvMetaCacheSync();
   });
 
   app.whenReady().then(() => {
@@ -2087,6 +2348,8 @@ module.exports = {
   isPhotoRecallType,
   saveRecallCache,
   readRecallCache,
+  compactRecallEntries,
+  flushRecallCacheSync,
   cacheRecallMedia,
   openLocalRecallFile,
   detectMediaExt,

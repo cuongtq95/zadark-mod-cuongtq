@@ -4,13 +4,15 @@
     [switch]$CheckOnly,
     [switch]$NoRelaunch,
     [switch]$Uninstall,
+    [switch]$RemoveZaDark,
     [switch]$ForceDotNet
 )
 
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
-$payload = Join-Path $PSScriptRoot 'payload'
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$payload = Join-Path $projectRoot 'payload'
 $asarPatch = Join-Path $PSScriptRoot 'asar-patch.js'
 $bundledZaDarkDir = Join-Path $payload 'zadark'
 $bundledZaDarkVersion = '26.4'
@@ -18,6 +20,19 @@ $files = @(
     'zadark-compact-preload.js', 'zadark-custom-main.js', 'zadark-custom.css',
     'zadark-custom.js', 'zadark-work-export.js'
 )
+$fileDescriptions = @{
+    'zadark-compact-preload.js' = 'Cầu nối thao tác popup gọn'
+    'zadark-custom-main.js'     = 'Xử lý popup thông báo gọn, bộ đệm thu hồi & sao lưu'
+    'zadark-custom.css'         = 'Giao diện tab, hộp thu hồi & trình xem ảnh/video'
+    'zadark-custom.js'          = 'Bắt tin nhắn nền, xem thu hồi, tab ZaDark & Tiện ích'
+    'zadark-work-export.js'     = 'Xuất dữ liệu rà việc'
+}
+$integrationDescriptions = @{
+    'bootstrap.js'                 = 'Nạp tiện ích ở tiến trình chính'
+    'pc-dist\index.html'           = 'Tích hợp vào cửa sổ chat chính'
+    'pc-dist\popup-viewer.html'    = 'Tích hợp vào cửa sổ xem ảnh/tệp'
+    'pc-dist\znotification.html'   = 'Tích hợp vào popup thông báo Zalo'
+}
 $script:ProgressShown = $false
 $script:ProgressLastWidth = 0
 
@@ -41,10 +56,34 @@ function Show-InstallProgress([int]$Percent, [string]$Status) {
 
 function Complete-InstallProgress([string]$Status = 'Hoàn tất cài đặt!') {
     if ($CheckOnly) { return }
-    Show-InstallProgress 100 $Status
-    Write-Host ''
+    if ($script:ProgressShown) {
+        Show-InstallProgress 100 $Status
+        Write-Host ''
+    } else {
+        Write-Host "  [OK] $Status"
+    }
     $script:ProgressShown = $false
     $script:ProgressLastWidth = 0
+}
+
+function Flush-ProgressLine() {
+    if ($script:ProgressShown) {
+        Write-Host ''
+        $script:ProgressShown = $false
+        $script:ProgressLastWidth = 0
+    }
+}
+
+function Write-StepHeader([int]$Step, [int]$Total, [string]$Message) {
+    if ($CheckOnly) { return }
+    Flush-ProgressLine
+    Write-Host "[$Step/$Total] $Message"
+}
+
+function Write-StepItem([string]$Prefix, [string]$Message) {
+    if ($CheckOnly) { return }
+    Flush-ProgressLine
+    Write-Host "  $Prefix $Message"
 }
 
 function Insert-Once([string]$Text, [string]$Marker, [string]$Insertion) {
@@ -697,7 +736,7 @@ function Get-ZaloProcessesForRoot([string]$Root) {
 function Stop-ZaloAndWaitForUnlock([string]$Root, [string]$LockTargetPath, [bool]$IsFile) {
     $procs = Get-ZaloProcessesForRoot $Root
     if (!$procs.Count) { return $false }
-    Show-InstallProgress 92 'Đang đóng tạm Zalo để áp dụng cập nhật...'
+    Write-StepItem '->' 'Đang đóng Zalo để áp dụng thay đổi...'
     foreach ($proc in $procs) {
         try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
     }
@@ -745,7 +784,7 @@ function Stop-ZaloAndWaitForUnlock([string]$Root, [string]$LockTargetPath, [bool
 }
 
 function Start-ZaloApp([string]$Root, [string]$Ver) {
-    Start-Sleep -Milliseconds 300
+    Start-Sleep -Milliseconds 500
     foreach ($candidate in @(
         (Join-Path $Root 'Zalo.exe'),
         (Join-Path $Root "Zalo-$Ver\Zalo.exe")
@@ -831,7 +870,9 @@ try {
     try { $locked = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $locked = $true }
     if (!$locked) { throw 'Đang có một bộ cài CuongTQ khác chạy.' }
 
-    Show-InstallProgress 5 'Đang tìm phiên bản Zalo...'
+    if (!$CheckOnly) {
+        Write-Host 'Đang tìm phiên bản Zalo và kiểm tra tệp app.asar...'
+    }
     $version = Resolve-ZaloVersion -Root $ZaloRoot -RequestedVersion $Version
     $appPath = Join-Path $ZaloRoot "Zalo-$version\resources\app.asar"
     $isPackedAsar = Test-Path -LiteralPath $appPath -PathType Leaf
@@ -839,8 +880,6 @@ try {
     if (!$isPackedAsar -and !$isDirAsar) {
         throw "Không tìm thấy app.asar cho Zalo $version. Hãy cài Zalo PC trước rồi chạy lại bộ cài CuongTQ."
     }
-
-    Show-InstallProgress 15 $(if ($Uninstall) { 'Đang kiểm tra gói đã cài...' } else { 'Đang kiểm tra tương thích Zalo & ZaDark...' })
     $nodeExe = $null
     $inspectData = $null
     $popupViewerText = ''
@@ -889,19 +928,55 @@ try {
     $textChanges = [ordered]@{}
     $binaryCopies = [ordered]@{}
     $removeCustomDir = $false
+    $removeZaDarkDir = $false
     $installBundledZaDark = $false
 
+    $modeTitle = if ($Uninstall -and $RemoveZaDark) {
+        'GỠ CÀI ĐẶT TẤT CẢ (TIỆN ÍCH CUONGTQ + ZADARK GỐC)'
+    } elseif ($Uninstall) {
+        'GỠ TIỆN ÍCH CUONGTQ (GIỮ LẠI ZADARK GỐC)'
+    } else {
+        'CÀI ĐẶT / CẬP NHẬT TIỆN ÍCH CUONGTQ'
+    }
+    if (!$CheckOnly) {
+        Write-Host ''
+        Write-Host "=== $modeTitle ==="
+        $engineNote = if ($nodeExe) { 'Node.js' } elseif ($isPackedAsar) { '.NET tích hợp' } else { 'Thư mục trực tiếp' }
+        Write-StepHeader 1 5 'Kiểm tra môi trường và phiên bản Zalo...'
+        $zaDarkLabel = if ($zaDarkVersion) { "ZaDark $zaDarkVersion" } else { 'chưa có ZaDark gốc' }
+        Write-StepItem '->' "Zalo $version | $zaDarkLabel | Định dạng: $formatLabel | Xử lý: $engineNote"
+    }
+
     if ($Uninstall) {
-        Show-InstallProgress 25 'Đang quét thành phần cần gỡ...'
+        Write-StepHeader 2 5 'Liệt kê các thành phần sẽ được gỡ bỏ...'
         $cleanMain = [regex]::Replace($mainText, '(?m)^[ \t]*require\([''"]\./pc-dist/zadark-custom/zadark-custom-main[''"]\);?\r?\n?', '')
+        if ($RemoveZaDark) {
+            $cleanMain = [regex]::Replace($cleanMain, '(?m)^[ \t]*require\([''"]\./pc-dist/zadark/js/zadark-main\.min[''"]\);?\r?\n?', '')
+        }
         if ($cleanMain -cne $mainText) {
             $textChanges['bootstrap.js'] = $cleanMain
         }
         foreach ($page in @(
             @{ Path = 'pc-dist\index.html'; Text = $indexText },
+            @{ Path = 'pc-dist\popup-viewer.html'; Text = $popupViewerText },
             @{ Path = 'pc-dist\znotification.html'; Text = $notificationText }
         )) {
+            if (!$page.Text) { continue }
             $updated = Remove-Exact (Remove-Exact $page.Text $css) $script
+            if ($RemoveZaDark) {
+                $updated = [regex]::Replace($updated, '(?is)[ \t]*<link\b[^>]*\bhref=["'']zadark(?:-custom)?/[^"'']*["''][^>]*>\r?\n?', '')
+                $updated = [regex]::Replace($updated, '(?is)[ \t]*<script\b[^>]*\bsrc=["'']zadark(?:-custom)?/[^"'']*["''][^>]*>\s*</script>\r?\n?', '')
+                $updated = [regex]::Replace($updated, '\s+data-zadark-(?:version|os)="[^"]*"', '')
+                $updated = [regex]::Replace($updated, '<body\b[^>]*>', {
+                    param($bm)
+                    return [regex]::Replace($bm.Value, '\s*\bclass="([^"]*)"', {
+                        param($m)
+                        $cls = ($m.Groups[1].Value -split '\s+' | Where-Object { $_ -and $_ -notin @('zadark', 'zadark-pc', 'zadark-win32') }) -join ' '
+                        if (!$cls) { return '' }
+                        return ' class="' + $cls + '"'
+                    })
+                }, 1)
+            }
             if ($updated -cne $page.Text) { $textChanges[$page.Path] = $updated }
         }
         if ($isPackedAsar) {
@@ -912,10 +987,12 @@ try {
                 }
             }
             $removeCustomDir = [bool]$inspectData.hasCustomDir -or $hasAnyCustomHash
+            $removeZaDarkDir = $RemoveZaDark -and ([bool]$inspectData.hasZadarkMain -or [bool]$zaDarkVersion)
         } else {
             $removeCustomDir = Test-Path -LiteralPath (Join-Path $appPath 'pc-dist\zadark-custom')
+            $removeZaDarkDir = $RemoveZaDark -and (Test-Path -LiteralPath (Join-Path $appPath 'pc-dist\zadark'))
         }
-        $removeCount = $textChanges.Count + $(if ($removeCustomDir) { 1 } else { 0 })
+        $removeCount = $textChanges.Count + $(if ($removeCustomDir) { 1 } else { 0 }) + $(if ($removeZaDarkDir) { 1 } else { 0 })
         if ($CheckOnly) {
             $zaDarkInfo = if ($zaDarkVersion) { " + ZaDark $zaDarkVersion" } else { '' }
             Write-Host "Phiên bản Zalo: $version$zaDarkInfo (định dạng: $formatLabel)"
@@ -923,13 +1000,27 @@ try {
             return
         }
         if ($removeCount -eq 0) {
-            Complete-InstallProgress 'Không tìm thấy Tiện ích CuongTQ cần gỡ.'
+            Write-StepItem '*' $(if ($RemoveZaDark) { 'Không tìm thấy thành phần Tiện ích CuongTQ hoặc ZaDark nào đang cài.' } else { 'Không tìm thấy thành phần Tiện ích CuongTQ nào đang cài.' })
             Write-Host "Phiên bản Zalo: $version (định dạng: $formatLabel)"
-            Write-Host 'Zalo hiện chưa cài Tiện ích CuongTQ.'
+            Write-Host $(if ($RemoveZaDark) { 'Zalo hiện đã ở trạng thái gốc (chưa cài CuongTQ hoặc ZaDark).' } else { 'Zalo hiện chưa cài Tiện ích CuongTQ.' })
             return
         }
+        foreach ($rel in $textChanges.Keys) {
+            $desc = $integrationDescriptions[$rel]
+            if ($desc) { Write-StepItem '-' "Gỡ tích hợp khỏi $rel ($desc)" }
+            else { Write-StepItem '-' "Gỡ tích hợp khỏi $rel" }
+        }
+        if ($removeCustomDir) {
+            Write-StepItem '-' 'Xóa thư mục tiện ích pc-dist\zadark-custom\'
+        }
+        if ($removeZaDarkDir) {
+            Write-StepItem '-' 'Xóa thư mục lõi ZaDark pc-dist\zadark\'
+            Write-StepItem '*' 'Giữ nguyên dữ liệu sao lưu hội thoại.'
+        } else {
+            Write-StepItem '*' 'Giữ nguyên lõi ZaDark gốc và dữ liệu sao lưu hội thoại.'
+        }
     } else {
-        Show-InstallProgress 25 'Đang so sánh tệp cần cập nhật...'
+        Write-StepHeader 2 5 'So sánh và liệt kê các thành phần cần cài đặt / cập nhật...'
         $workingMain = $mainText
         $workingIndex = $indexText
         $workingPopupViewer = $popupViewerText
@@ -956,6 +1047,9 @@ try {
                     },
                     1
                 )
+                if (!$workingMain.Contains($zaDarkMainReq)) {
+                    throw 'Không tìm thấy điểm nạp main trong bootstrap.js để tích hợp lõi ZaDark.'
+                }
             }
 
             $workingIndex = Add-HtmlAttrIfMissing $workingIndex 'html' 'data-zadark-version' $bundledZaDarkVersion
@@ -1062,10 +1156,25 @@ try {
             return
         }
         if ($totalUpdateCount -eq 0) {
-            Complete-InstallProgress 'Đã cài đúng phiên bản mới nhất!'
+            Write-StepItem '[OK]' 'Tất cả thành phần đã ở phiên bản mới nhất.'
             Write-Host "Tương thích: Zalo $version + ZaDark $zaDarkVersion (định dạng: $formatLabel)"
             Write-Host 'ZaDark CuongTQ đã được cài đúng phiên bản này.'
             return
+        }
+        if ($installBundledZaDark) {
+            $zCount = @($binaryCopies.Keys | Where-Object { $_ -like 'pc-dist\zadark\*' }).Count
+            Write-StepItem '+' "Cài kèm lõi ZaDark $zaDarkVersion ($zCount tệp)"
+        }
+        foreach ($rel in $textChanges.Keys) {
+            $desc = $integrationDescriptions[$rel]
+            if ($desc) { Write-StepItem '+' "Cập nhật tích hợp: $rel ($desc)" }
+            else { Write-StepItem '+' "Cập nhật tích hợp: $rel" }
+        }
+        foreach ($rel in ($binaryCopies.Keys | Where-Object { $_ -like 'pc-dist\zadark-custom\*' })) {
+            $leaf = Split-Path -Leaf $rel
+            $desc = $fileDescriptions[$leaf]
+            if ($desc) { Write-StepItem '+' "Cài/cập nhật: $leaf ($desc)" }
+            else { Write-StepItem '+' "Cài/cập nhật: $rel" }
         }
     }
 
@@ -1079,10 +1188,11 @@ try {
     $zaloWasRunning = $false
 
     if ($isPackedAsar) {
-        Show-InstallProgress 32 'Đang sao lưu app.asar gốc...'
+        Write-StepHeader 3 5 'Sao lưu tệp app.asar gốc...'
         $backupAsar = Join-Path $original 'app.asar'
         [IO.File]::Copy($appPath, $backupAsar, $true)
-        Show-InstallProgress 48 $(if ($Uninstall) { 'Đang chuẩn bị gói gỡ cài đặt...' } else { 'Đang chuẩn bị tệp cập nhật...' })
+        Write-StepItem '[OK]' "Đã sao lưu tại: $backupAsar"
+        Write-StepHeader 4 5 $(if ($Uninstall) { 'Đóng gói và gỡ bỏ khỏi app.asar...' } else { 'Đóng gói và áp dụng tệp mới vào app.asar...' })
         $manifest = [ordered]@{}
         $stagingFiles = Join-Path $staging 'files'
         foreach ($relative in $textChanges.Keys) {
@@ -1099,20 +1209,30 @@ try {
         if ($Uninstall -and $removeCustomDir) {
             $manifest['pc-dist/zadark-custom'] = $null
         }
+        if ($Uninstall -and $removeZaDarkDir) {
+            $manifest['pc-dist/zadark'] = $null
+        }
         $manifestPath = Join-Path $staging 'manifest.json'
         [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json), $utf8)
         $patchedAsar = Join-Path $staging 'app.asar'
-        Show-InstallProgress 52 'Đang đóng gói app.asar...'
+        Show-InstallProgress 10 'Đang đóng gói app.asar...'
         Invoke-AsarPatch -NodeExe $nodeExe -SrcAsarPath $appPath -DstAsarPath $patchedAsar -ManifestPath $manifestPath -OnProgress {
             param([int]$pct, [string]$stage)
-            $mapped = 52 + [int][Math]::Round($pct * 0.38)
+            $mapped = 10 + [int][Math]::Round($pct * 0.90)
             $label = if ($stage) { $stage } else { 'Đang đóng gói app.asar...' }
             Show-InstallProgress $mapped $label
         }
+        Flush-ProgressLine
+        Write-StepItem '[OK]' 'Đã đóng gói và kiểm chứng toàn vẹn app.asar'
         $zaloWasRunning = Stop-ZaloAndWaitForUnlock -Root $ZaloRoot -LockTargetPath $appPath -IsFile $true
-        Show-InstallProgress 95 'Đang áp dụng app.asar mới...'
+        if ($zaloWasRunning) {
+            Write-StepItem '[OK]' 'Đã đóng Zalo để áp dụng thay đổi'
+        } else {
+            Write-StepItem '-' 'Zalo chưa chạy, bỏ qua bước đóng'
+        }
         try {
             [IO.File]::Replace($patchedAsar, $appPath, (Join-Path $staging 'app.asar.previous'))
+            Write-StepItem '[OK]' $(if ($Uninstall -and $RemoveZaDark) { 'Đã gỡ Tiện ích CuongTQ và ZaDark gốc khỏi app.asar' } elseif ($Uninstall) { 'Đã gỡ Tiện ích CuongTQ khỏi app.asar' } else { 'Đã áp dụng app.asar mới' })
         } catch {
             try {
                 [IO.File]::Copy($backupAsar, $appPath, $true)
@@ -1122,6 +1242,7 @@ try {
             throw
         }
     } else {
+        Write-StepHeader 3 5 'Sao lưu các tệp sẽ thay đổi...'
         $applied = [System.Collections.Generic.List[string]]::new()
         $newFiles = [System.Collections.Generic.List[string]]::new()
         $allRelatives = @($textChanges.Keys) + @($binaryCopies.Keys)
@@ -1129,7 +1250,7 @@ try {
         $idx = 0
         foreach ($relative in $allRelatives) {
             $idx++
-            Show-InstallProgress (35 + [int][Math]::Round(($idx / $totalSteps) * 30)) "Đang chuẩn bị tệp ($idx/$totalSteps)..."
+            Show-InstallProgress ([int][Math]::Round(($idx / $totalSteps) * 100)) "Đang chuẩn bị tệp ($idx/$totalSteps)..."
             $target = Join-Path $appPath $relative
             $next = Join-Path $staging $relative
             $previous = Join-Path $original $relative
@@ -1152,15 +1273,27 @@ try {
             [void][IO.Directory]::CreateDirectory((Split-Path -Parent $backupCustomDir))
             Copy-Item -LiteralPath $customDirPath -Destination $backupCustomDir -Recurse -Force
         }
+        $zaDarkDirPath = Join-Path $appPath 'pc-dist\zadark'
+        $backupZaDarkDir = Join-Path $original 'pc-dist\zadark'
+        if ($Uninstall -and $removeZaDarkDir -and (Test-Path -LiteralPath $zaDarkDirPath)) {
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $backupZaDarkDir))
+            Copy-Item -LiteralPath $zaDarkDirPath -Destination $backupZaDarkDir -Recurse -Force
+        }
         [IO.File]::WriteAllLines((Join-Path $backup 'added-files.txt'), $newFiles, $utf8)
+        Flush-ProgressLine
+        Write-StepItem '[OK]' "Đã sao lưu tại: $backup"
 
+        Write-StepHeader 4 5 $(if ($Uninstall) { 'Gỡ bỏ các tệp khỏi thư mục Zalo...' } else { 'Áp dụng các tệp vào thư mục Zalo...' })
         $zaloWasRunning = Stop-ZaloAndWaitForUnlock -Root $ZaloRoot -LockTargetPath $appPath -IsFile $false
+        if ($zaloWasRunning) {
+            Write-StepItem '[OK]' 'Đã đóng Zalo để áp dụng thay đổi'
+        } else {
+            Write-StepItem '-' 'Zalo chưa chạy, bỏ qua bước đóng'
+        }
         $removedCustomDir = $false
+        $removedZaDarkDir = $false
         try {
-            $applyIdx = 0
             foreach ($relative in $allRelatives) {
-                $applyIdx++
-                Show-InstallProgress (70 + [int][Math]::Round(($applyIdx / $totalSteps) * 25)) "Đang cập nhật tệp ($applyIdx/$totalSteps)..."
                 $next = Join-Path $staging $relative
                 $target = Join-Path $appPath $relative
                 [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
@@ -1170,14 +1303,23 @@ try {
                     [IO.File]::Replace($next, $target, "$next.previous")
                 }
                 $applied.Add($relative)
+                Write-StepItem '[OK]' $(if ($Uninstall) { "Đã gỡ tích hợp: $relative" } else { "Đã cập nhật: $relative" })
             }
             if ($Uninstall -and $removeCustomDir -and (Test-Path -LiteralPath $customDirPath)) {
-                Show-InstallProgress 94 'Đang xóa thư mục Tiện ích CuongTQ...'
                 Remove-Item -LiteralPath $customDirPath -Recurse -Force
                 $removedCustomDir = $true
+                Write-StepItem '[OK]' 'Đã xóa thư mục pc-dist\zadark-custom\'
+            }
+            if ($Uninstall -and $removeZaDarkDir -and (Test-Path -LiteralPath $zaDarkDirPath)) {
+                Remove-Item -LiteralPath $zaDarkDirPath -Recurse -Force
+                $removedZaDarkDir = $true
+                Write-StepItem '[OK]' 'Đã xóa thư mục pc-dist\zadark\'
             }
         } catch {
             $restoreFailed = $false
+            if ($removedZaDarkDir -and (Test-Path -LiteralPath $backupZaDarkDir)) {
+                try { Copy-Item -LiteralPath $backupZaDarkDir -Destination $zaDarkDirPath -Recurse -Force } catch { $restoreFailed = $true }
+            }
             if ($removedCustomDir -and (Test-Path -LiteralPath $backupCustomDir)) {
                 try { Copy-Item -LiteralPath $backupCustomDir -Destination $customDirPath -Recurse -Force } catch { $restoreFailed = $true }
             }
@@ -1194,30 +1336,34 @@ try {
         }
     }
 
+    Write-StepHeader 5 5 $(if ($Uninstall) { 'Hoàn tất gỡ cài đặt.' } else { 'Hoàn tất cài đặt.' })
     $relaunched = $false
-    if ($zaloWasRunning -and !$NoRelaunch) {
-        Show-InstallProgress 98 'Đang khởi động lại Zalo...'
+    if (!$NoRelaunch) {
         $relaunched = Start-ZaloApp $ZaloRoot $version
+        if ($relaunched) {
+            if ($zaloWasRunning) {
+                Write-StepItem '[OK]' 'Đã tự động mở lại Zalo để áp dụng thay đổi.'
+            } else {
+                Write-StepItem '[OK]' 'Đã tự động mở Zalo.'
+            }
+        } else {
+            Write-StepItem '!' 'Không tìm thấy Zalo.exe để tự mở lại, hãy mở Zalo thủ công.'
+        }
     }
 
     if ($Uninstall) {
-        Complete-InstallProgress 'Hoàn tất gỡ cài đặt!'
-        $zaDarkInfo = if ($zaDarkVersion) { " (giữ nguyên ZaDark $zaDarkVersion)" } else { '' }
-        Write-Host "Phiên bản Zalo: $version$zaDarkInfo (định dạng: $formatLabel)"
-        if ($relaunched) {
-            Write-Host 'Đã gỡ Tiện ích CuongTQ và tự mở lại Zalo. Dữ liệu sao lưu hội thoại được giữ nguyên.'
+        if ($RemoveZaDark) {
+            Write-Host "Phiên bản Zalo: $version (đã gỡ cả ZaDark gốc, định dạng: $formatLabel)"
+            Write-Host 'Đã gỡ Tiện ích CuongTQ và ZaDark gốc. Dữ liệu sao lưu hội thoại được giữ nguyên.'
         } else {
+            $zaDarkInfo = if ($zaDarkVersion) { " (giữ nguyên ZaDark $zaDarkVersion)" } else { '' }
+            Write-Host "Phiên bản Zalo: $version$zaDarkInfo (định dạng: $formatLabel)"
             Write-Host 'Đã gỡ Tiện ích CuongTQ. Dữ liệu sao lưu hội thoại được giữ nguyên.'
         }
     } else {
-        Complete-InstallProgress 'Hoàn tất cài đặt!'
         $bundledNote = if ($installBundledZaDark) { " + cài kèm ZaDark $zaDarkVersion" } else { " + ZaDark $zaDarkVersion" }
-        Write-Host "Tương thích: Zalo $version$bundledNote (định dạng: $formatLabel)"
-        if ($relaunched) {
-            Write-Host "Đã cài Tiện ích CuongTQ cho Zalo $version (ZaDark $zaDarkVersion) và tự mở lại Zalo."
-        } else {
-            Write-Host "Đã cài Tiện ích CuongTQ cho Zalo $version (ZaDark $zaDarkVersion). Bạn có thể mở lại Zalo."
-        }
+        Write-Host "Phiên bản Zalo: $version$bundledNote (định dạng: $formatLabel)"
+        Write-Host "Đã cài Tiện ích CuongTQ cho Zalo $version (ZaDark $zaDarkVersion)."
     }
     Write-Host "Bản sao tệp chương trình: $backup"
 } catch {

@@ -14,10 +14,31 @@ Phiên bản mở rộng cá nhân dành cho Zalo PC trên Windows, phát triể
 - **Popup thông báo gọn**: hiển thị ảnh nhóm/hội thoại, tên nhóm sạch tiền tố, ưu tiên nhãn phân loại hoặc phân nhóm (`Cộng đồng`, `Nhóm`, `Cá nhân`, `Người lạ`) và che nội dung tin nhắn (`••••••`).
 - **Tự động sao lưu và xuất dữ liệu**: sao lưu tin nhắn, ảnh, video và tệp đính kèm theo thư mục tự chọn; hỗ trợ xuất toàn bộ hội thoại (HTML, TXT, JSON, CSV) và gom dữ liệu rà việc từ nhiều hội thoại.
 - **Ổn định trên Windows**: tự đồng bộ màu nền cửa sổ gốc Win32 với chủ đề ZaDark để tránh chớp trắng khi thu nhỏ/hiện Zalo, trì hoãn đọc cookie `persist:zalo` sau khi Zalo mở xong cơ sở dữ liệu tránh phải quét QR lại khi khởi động.
-- **Bộ cài đặt và gỡ cài đặt một chạm**: tự nhận diện phiên bản Zalo mới nhất, đóng gói `app.asar` ngay cả khi Zalo đang mở (có hiển thị tiến trình %), tích hợp sẵn ZaDark 26.4 khi Zalo chưa có và tự động dùng engine `.NET` nếu máy không cài Node.js.
+- **Bộ cài đặt và gỡ cài đặt một chạm**: tự nhận diện phiên bản Zalo mới nhất, đóng gói `app.asar` (có hiển thị tiến trình từng dòng), tự động đóng Zalo khi áp dụng và mở lại sau khi cài đặt, cập nhật hoặc gỡ bỏ; tích hợp sẵn ZaDark 26.4 khi Zalo chưa có và tự động dùng engine `.NET` nếu máy không cài Node.js.
+
+## Cấu trúc thư mục
+
+```text
+ZaDark CuongTQ/
+├── Quan-Ly-ZaDark-CuongTQ.cmd   # Tệp duy nhất: menu Cài đặt / Gỡ cài đặt / Kiểm tra
+├── scripts/
+│   ├── Install.ps1              # Xử lý cài đặt, gỡ cài đặt và hiển thị tiến trình từng dòng
+│   └── asar-patch.js            # Hỗ trợ đọc và đóng gói tệp app.asar
+├── payload/
+│   ├── zadark/                  # Lõi ZaDark 26.4 gốc (ncdai/zadark)
+│   ├── zadark-custom-main.js    # Main process: popup gọn, bộ đệm thu hồi, sao lưu
+│   ├── zadark-custom.js         # Renderer: bắt tin nhắn nền, xem thu hồi, bảng 2 tab
+│   ├── zadark-custom.css        # Giao diện CSS & trình xem ảnh/video
+│   ├── zadark-compact-preload.js
+│   └── zadark-work-export.js    # Xuất dữ liệu rà việc
+├── docs/
+│   └── Huong-dan.txt            # Hướng dẫn cài đặt và sử dụng chi tiết
+├── LICENSE                      # Giấy phép MPL-2.0
+└── README.md
+```
 
 ## Cài đặt và Gỡ cài đặt
 
-1. Tải mã nguồn hoặc giải nén toàn bộ tệp `.zip` (**Extract All...**) ra một thư mục riêng, giữ nguyên `Install.ps1`, `asar-patch.js` và thư mục `payload/`. Không bấm chạy trực tiếp bên trong cửa sổ xem trước `.zip`.
-2. Bấm đúp `Cai-ZaDark-CuongTQ.cmd` để cài đặt (hoặc chạy `Cai-ZaDark-CuongTQ.cmd --check` để kiểm tra tương thích trước).
-3. Để gỡ Tiện ích CuongTQ (giữ nguyên ZaDark gốc và dữ liệu sao lưu hội thoại), chạy `Go-ZaDark-CuongTQ.cmd`.
+1. Tải mã nguồn hoặc giải nén toàn bộ tệp `.zip` (**Extract All...**) ra một thư mục riêng, giữ nguyên `scripts/` và `payload/`. Không bấm chạy trực tiếp bên trong cửa sổ xem trước `.zip`.
+2. Bấm đúp `Quan-Ly-ZaDark-CuongTQ.cmd` để mở menu chọn `1` (Cài đặt / Cập nhật), `2` (Gỡ Tiện ích CuongTQ, giữ lại ZaDark gốc), `3` (Gỡ tất cả gồm cả ZaDark gốc) hoặc `4` (Kiểm tra trạng thái). Bộ cài tự động đóng Zalo khi áp dụng thay đổi và mở lại sau khi xong; dữ liệu sao lưu hội thoại luôn được giữ nguyên.
+3. Hỗ trợ chạy trực tiếp từ dòng lệnh: `Quan-Ly-ZaDark-CuongTQ.cmd --install`, `Quan-Ly-ZaDark-CuongTQ.cmd --uninstall`, `Quan-Ly-ZaDark-CuongTQ.cmd --uninstall-all`, `Quan-Ly-ZaDark-CuongTQ.cmd --check`.
