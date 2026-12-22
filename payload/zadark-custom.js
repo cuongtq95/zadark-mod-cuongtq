@@ -497,8 +497,12 @@
     });
   }
 
+  let backupFolderConfigured = false;
+  let backupFolderChecked = false;
+  let backupSetupSuggestedPath = '';
+
   function isAutoBackupEnabled() {
-    return localStorage.getItem(STORAGE_KEY_AUTOBACKUP) !== 'false';
+    return backupFolderConfigured && localStorage.getItem(STORAGE_KEY_AUTOBACKUP) !== 'false';
   }
 
   function applyAutoBackupState(enabled) {
@@ -1250,7 +1254,7 @@
     clearTimeout(recallLocalSaveTimer);
     recallLocalSaveTimer = setTimeout(persistLocalRecallCache, 2000);
     clearTimeout(recallMainSaveTimer);
-    recallMainSaveTimer = setTimeout(flushMainRecallSave, 3000);
+    recallMainSaveTimer = setTimeout(flushMainRecallSave, 8000);
   }
 
   function ensureRecallHistoryLoaded(convName, convId) {
@@ -2905,15 +2909,97 @@
 
   function refreshBackupFolderLabel() {
     const label = document.getElementById('zdc-backup-folder-path');
-    if (!label) return;
     sendToMain('read-backup-folder', {})
       .then((info) => {
-        if (info && info.path) {
-          label.textContent = info.path;
-          label.setAttribute('title', info.path);
+        if (!info) return;
+        backupFolderChecked = true;
+        backupFolderConfigured = Boolean(info.isCustom);
+        if (info.path) {
+          backupSetupSuggestedPath = info.path;
+          if (label) {
+            label.textContent = info.path;
+            label.setAttribute('title', info.path);
+          }
+        }
+        if (!backupFolderConfigured) {
+          showBackupFolderSetupModal(info.path || '');
         }
       })
       .catch(() => {});
+  }
+
+  function showBackupFolderSetupModal(suggestedPath) {
+    if (suggestedPath) backupSetupSuggestedPath = suggestedPath;
+    let backdrop = document.getElementById('zdc-backup-setup-backdrop');
+    if (!backdrop) {
+      backdrop = document.createElement('div');
+      backdrop.id = 'zdc-backup-setup-backdrop';
+      backdrop.className = 'zdc-modal-backdrop zdc-open';
+      backdrop.style.zIndex = '2147483640';
+      backdrop.innerHTML = `
+        <div class="zdc-modal" role="dialog" aria-modal="true" style="max-width:440px">
+          <div class="zdc-modal-header">
+            <span>Chọn vị trí lưu tin nhắn tự động</span>
+          </div>
+          <div class="zdc-modal-body" style="line-height:1.5">
+            <p style="margin:0 0 10px">Bạn chưa chọn thư mục sao lưu tự động cho ZaDark CuongTQ. Vui lòng chọn thư mục lưu trước khi sử dụng tiện ích.</p>
+            <div style="font-size:12px;opacity:.8;word-break:break-all;margin-bottom:14px">
+              Mặc định hiện tại: <strong id="zdc-setup-default-path"></strong>
+            </div>
+            <div id="zdc-setup-error" style="display:none;color:#ff6b6b;font-size:12px;margin-bottom:10px"></div>
+            <button type="button" id="zdc-setup-choose-btn" style="width:100%;padding:10px 14px;border:none;border-radius:8px;background:#0e70ff;color:#fff;font-weight:600;cursor:pointer">
+              Chọn thư mục lưu
+            </button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(backdrop);
+
+      const chooseBtn = backdrop.querySelector('#zdc-setup-choose-btn');
+      const errEl = backdrop.querySelector('#zdc-setup-error');
+      chooseBtn.addEventListener('click', () => {
+        chooseBtn.disabled = true;
+        errEl.style.display = 'none';
+        sendToMain('save-choose-backup-folder', {})
+          .then((res) => {
+            if (res && !res.canceled && res.path) {
+              backupFolderChecked = true;
+              backupFolderConfigured = true;
+              const label = document.getElementById('zdc-backup-folder-path');
+              if (label) {
+                label.textContent = res.path;
+                label.setAttribute('title', res.path);
+              }
+              backdrop.classList.remove('zdc-open');
+              lastSavedMsgDigest = '';
+              lastSavedLinkDigest = '';
+              loadedRecallConvs.clear();
+              scheduleAutoBackup();
+              showZaDarkToast(`Đã chọn thư mục sao lưu: ${res.path}`);
+            } else {
+              errEl.textContent = 'Bạn cần chọn một thư mục lưu để tiếp tục sử dụng tiện ích.';
+              errEl.style.display = 'block';
+            }
+          })
+          .catch(() => {
+            errEl.textContent = 'Không mở được hộp thoại chọn thư mục. Vui lòng thử lại.';
+            errEl.style.display = 'block';
+          })
+          .finally(() => {
+            chooseBtn.disabled = false;
+          });
+      });
+    }
+
+    const pathEl = backdrop.querySelector('#zdc-setup-default-path');
+    if (pathEl) pathEl.textContent = backupSetupSuggestedPath || 'Chưa xác định';
+    backdrop.classList.add('zdc-open');
+  }
+
+  function requireBackupFolderConfigured() {
+    if (backupFolderConfigured) return true;
+    showBackupFolderSetupModal(backupSetupSuggestedPath);
+    return false;
   }
 
   let isSyncingZaDark = false;
@@ -3109,6 +3195,7 @@
     });
 
     pop.querySelector('#zdc-menu-toggle-backup').addEventListener('click', () => {
+      if (!requireBackupFolderConfigured()) return;
       const next = !isAutoBackupEnabled();
       applyAutoBackupState(next);
       pop.querySelector('#zdc-menu-toggle-backup').setAttribute('aria-checked', String(next));
@@ -3120,6 +3207,10 @@
       sendToMain('save-choose-backup-folder', {})
         .then((res) => {
           if (res && !res.canceled && res.path) {
+            backupFolderChecked = true;
+            backupFolderConfigured = true;
+            const setupBackdrop = document.getElementById('zdc-backup-setup-backdrop');
+            if (setupBackdrop) setupBackdrop.classList.remove('zdc-open');
             const label = pop.querySelector('#zdc-backup-folder-path');
             if (label) {
               label.textContent = res.path;
@@ -3128,6 +3219,7 @@
             lastSavedMsgDigest = '';
             lastSavedLinkDigest = '';
             loadedRecallConvs.clear();
+            scheduleAutoBackup();
             showZaDarkToast(`Đã chọn thư mục sao lưu: ${res.path}`);
           }
         })
@@ -3135,6 +3227,7 @@
     });
 
     pop.querySelector('#zdc-menu-export').addEventListener('click', () => {
+      if (!requireBackupFolderConfigured()) return;
       pop.classList.remove('zdc-open');
       const tab = document.getElementById('div_Main_TabZaDarkCustom');
       if (tab) tab.classList.remove('selected');
@@ -3143,6 +3236,7 @@
     });
 
     pop.querySelector('#zdc-menu-open-backup').addEventListener('click', () => {
+      if (!requireBackupFolderConfigured()) return;
       sendToMain('open-backup', {});
       pop.classList.remove('zdc-open');
       const tab = document.getElementById('div_Main_TabZaDarkCustom');
@@ -3150,6 +3244,7 @@
     });
 
     pop.querySelector('#zdc-menu-work-export').addEventListener('click', () => {
+      if (!requireBackupFolderConfigured()) return;
       pop.classList.remove('zdc-open');
       document.getElementById('div_Main_TabZaDarkCustom')?.classList.remove('selected');
       showWorkExport();
@@ -3271,6 +3366,9 @@
 
     loadLocalRecallCache();
     mountSidebarTab();
+    setTimeout(() => {
+      if (!backupFolderChecked) refreshBackupFolderLabel();
+    }, 2500);
     window.addEventListener('beforeunload', () => {
       flushMainRecallSave();
     });
@@ -3554,7 +3652,10 @@
 
   function scheduleConvMetaSync() {
     clearTimeout(convMetaSyncTimer);
-    convMetaSyncTimer = setTimeout(syncConversationMetadata, 4000);
+    convMetaSyncTimer = setTimeout(() => {
+      if (document.hidden) return;
+      syncConversationMetadata();
+    }, 10000);
   }
 
   if (document.readyState === 'loading') {

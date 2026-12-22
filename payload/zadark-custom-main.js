@@ -30,13 +30,14 @@ const FALLBACK_BACKUP_ROOT = path.join(os.homedir(), 'Documents', 'ZaloBackup');
 const RECALL_CACHE_FILENAME = '_recall-cache.json';
 const RECALL_MEDIA_DIRNAME = '_recall-media';
 const MAX_RECALL_ENTRIES = 5000;
-const MAX_RECALL_INLINE_DATA_URLS = 30;
+const MAX_RECALL_INLINE_DATA_URLS = 10;
 const MAX_RECALL_NOTIFICATIONS = 500;
 const MAX_RECALL_IMAGE_BYTES = 15 * 1024 * 1024;
 const MAX_RECALL_VIDEO_BYTES = 50 * 1024 * 1024;
 const MAX_RECALL_MEDIA_FILES = 200;
 const MAX_RECALL_MEDIA_TOTAL_BYTES = 400 * 1024 * 1024;
 const CONV_META_FILENAME = '_conv-meta-cache.json';
+const CONV_AVATARS_FILENAME = '_conv-avatars-cache.json';
 const MAX_CONV_META = 1000;
 const MAX_AVATAR_CACHE_ENTRIES = 200;
 const VALID_CONV_CATEGORIES = new Set(['Cộng đồng', 'Nhóm', 'Cá nhân', 'Người lạ']);
@@ -266,7 +267,7 @@ function flushRecallNotifications(backupRoot = resolveBackupRoot()) {
       if (normRoot !== path.resolve(resolveBackupRoot())) {
         flushRecallCacheSync(normRoot);
       } else {
-        scheduleRecallCacheFlush(state, 3000);
+        scheduleRecallCacheFlush(state, 8000);
       }
     }
   } catch (_) {}
@@ -427,7 +428,42 @@ function indexConvMetaEntry(entry) {
   return merged;
 }
 
+const convAvatarsByKey = new Map();
+let convAvatarsDirty = false;
+
+function setConvAvatarEntry(convId, avatarUrl, dataUrl) {
+  if (!dataUrl || !SAFE_DATA_IMAGE_RE.test(dataUrl)) return;
+  const key = convId || avatarUrl;
+  if (key && convAvatarsByKey.get(key) !== dataUrl) {
+    convAvatarsByKey.set(key, dataUrl);
+    convAvatarsDirty = true;
+    while (convAvatarsByKey.size > MAX_CONV_META) {
+      const oldest = convAvatarsByKey.keys().next().value;
+      if (oldest === undefined) break;
+      convAvatarsByKey.delete(oldest);
+    }
+  }
+  if (avatarUrl) {
+    setAvatarDataUrlCache(avatarUrl, dataUrl);
+  }
+}
+
 function loadConvMetaCache(backupRoot = resolveBackupRoot()) {
+  const avatarPath = path.join(backupRoot, CONV_AVATARS_FILENAME);
+  if (fs.existsSync(avatarPath)) {
+    try {
+      const avatarRaw = JSON.parse(fs.readFileSync(avatarPath, 'utf8'));
+      const mapObj = avatarRaw && typeof avatarRaw.avatars === 'object' ? avatarRaw.avatars : avatarRaw;
+      if (mapObj && typeof mapObj === 'object') {
+        for (const [k, v] of Object.entries(mapObj)) {
+          if (typeof v === 'string' && SAFE_DATA_IMAGE_RE.test(v)) {
+            convAvatarsByKey.set(k, v);
+          }
+        }
+      }
+      convAvatarsDirty = false;
+    } catch (_) {}
+  }
   const filePath = path.join(backupRoot, CONV_META_FILENAME);
   if (!fs.existsSync(filePath)) return [];
   try {
@@ -436,7 +472,12 @@ function loadConvMetaCache(backupRoot = resolveBackupRoot()) {
     const loaded = [];
     for (const item of items) {
       const normalized = indexConvMetaEntry(item);
-      if (normalized) loaded.push(normalized);
+      if (normalized) {
+        if (normalized.avatarDataUrl) {
+          setConvAvatarEntry(normalized.convId, normalized.avatarUrl, normalized.avatarDataUrl);
+        }
+        loaded.push(normalized);
+      }
     }
     return loaded;
   } catch (_) {
@@ -484,10 +525,20 @@ function flushConvMetaCacheSync(backupRoot) {
   }
   try {
     fs.mkdirSync(targetRoot, { recursive: true });
+    const lightList = list.map(({ avatarDataUrl, ...rest }) => rest);
     const filePath = path.join(targetRoot, CONV_META_FILENAME);
     const tmpPath = `${filePath}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify({ updatedAt: new Date().toISOString(), items: list }), 'utf8');
+    fs.writeFileSync(tmpPath, JSON.stringify({ updatedAt: new Date().toISOString(), items: lightList }), 'utf8');
     fs.renameSync(tmpPath, filePath);
+    if (convAvatarsDirty) {
+      const avatarPath = path.join(targetRoot, CONV_AVATARS_FILENAME);
+      const avatarTmp = `${avatarPath}.tmp`;
+      const avatarsObj = {};
+      for (const [k, v] of convAvatarsByKey.entries()) avatarsObj[k] = v;
+      fs.writeFileSync(avatarTmp, JSON.stringify({ updatedAt: new Date().toISOString(), avatars: avatarsObj }), 'utf8');
+      fs.renameSync(avatarTmp, avatarPath);
+      convAvatarsDirty = false;
+    }
     convMetaDirty = false;
     return true;
   } catch (_) {
@@ -505,6 +556,9 @@ function saveConvMetaCache(items, backupRoot = resolveBackupRoot()) {
     const merged = indexConvMetaEntry(item);
     if (merged) {
       saved++;
+      if (merged.avatarDataUrl) {
+        setConvAvatarEntry(merged.convId, merged.avatarUrl, merged.avatarDataUrl);
+      }
       if (merged.avatarUrl && !merged.avatarDataUrl && !avatarDataUrlCache.has(merged.avatarUrl)) {
         scheduleAvatarPrefetch(merged.avatarUrl);
       }
@@ -520,7 +574,7 @@ function saveConvMetaCache(items, backupRoot = resolveBackupRoot()) {
       convMetaFlushTimer = setTimeout(() => {
         convMetaFlushTimer = null;
         flushConvMetaCacheSync(convMetaFlushRoot);
-      }, 3000);
+      }, 10000);
     }
   }
   return { saved, total: convMetaByName.size };
@@ -566,8 +620,12 @@ function resolveNotificationIconDataUrl(icon, meta) {
   if (meta?.avatarDataUrl && SAFE_DATA_IMAGE_RE.test(meta.avatarDataUrl)) {
     return meta.avatarDataUrl;
   }
+  if (meta?.convId) {
+    const byId = convAvatarsByKey.get(meta.convId);
+    if (byId && SAFE_DATA_IMAGE_RE.test(byId)) return byId;
+  }
   if (meta?.avatarUrl) {
-    const cached = avatarDataUrlCache.get(meta.avatarUrl);
+    const cached = avatarDataUrlCache.get(meta.avatarUrl) || convAvatarsByKey.get(meta.avatarUrl);
     if (cached && SAFE_DATA_IMAGE_RE.test(cached)) return cached;
     scheduleAvatarPrefetch(meta.avatarUrl);
   }
@@ -1616,7 +1674,7 @@ function flushRecallCacheSync(backupRoot) {
   }
 }
 
-function scheduleRecallCacheFlush(state, delayMs = 3000) {
+function scheduleRecallCacheFlush(state, delayMs = 8000) {
   if (!state) return;
   state.dirty = true;
   if (state.flushTimer) return;
@@ -1943,7 +2001,7 @@ async function cacheRecallMedia({ id, keys, kind = 'image', url = '', fallbackUr
         if (normRoot !== path.resolve(resolveBackupRoot())) {
           flushRecallCacheSync(normRoot);
         } else {
-          scheduleRecallCacheFlush(state, 3000);
+          scheduleRecallCacheFlush(state, 8000);
         }
       }
     } catch (_) {}

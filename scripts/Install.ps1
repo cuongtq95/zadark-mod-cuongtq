@@ -1366,6 +1366,19 @@ try {
         Write-Host "Đã cài Tiện ích CuongTQ cho Zalo $version (ZaDark $zaDarkVersion)."
     }
     Write-Host "Bản sao tệp chương trình: $backup"
+    foreach ($pruneRule in @(
+        @{ Filter = 'CuongTQ-backup-*'; Keep = 2 },
+        @{ Filter = 'CuongTQ-uninstall-backup-*'; Keep = 1 }
+    )) {
+        try {
+            $oldDirs = @(Get-ChildItem -LiteralPath $resources -Directory -Filter $pruneRule.Filter -ErrorAction SilentlyContinue |
+                Sort-Object -Property LastWriteTime -Descending |
+                Select-Object -Skip $pruneRule.Keep)
+            foreach ($oldDir in $oldDirs) {
+                Remove-Item -LiteralPath $oldDir.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        } catch {}
+    }
 } catch {
     if ($script:ProgressShown) { Write-Host '' }
     [Console]::Error.WriteLine($_.Exception.Message)
