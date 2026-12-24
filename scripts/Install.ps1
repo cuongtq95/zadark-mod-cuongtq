@@ -184,6 +184,7 @@ function Resolve-ZaloVersion([string]$Root, [string]$RequestedVersion) {
     if (!(Test-Path -LiteralPath $Root -PathType Container)) {
         throw "Không tìm thấy thư mục Zalo tại: $Root"
     }
+    # Default to the newest installed build. Verify the actual process on launch.
     $candidates = @()
     foreach ($dir in (Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue)) {
         if ($dir.Name -match '^Zalo-(\d+(?:\.\d+)+)$') {
@@ -716,18 +717,14 @@ public static class ZdcAsarPatcher
 
 function Get-ZaloProcessesForRoot([string]$Root) {
     $normRoot = ([IO.Path]::GetFullPath($Root)).TrimEnd('\') + '\'
-    $defaultRoot = ([IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Programs\Zalo'))).TrimEnd('\') + '\'
-    $isDefaultRoot = [string]::Equals($normRoot, $defaultRoot, [StringComparison]::OrdinalIgnoreCase)
     $matched = @()
-    foreach ($proc in (Get-Process -Name 'Zalo*' -ErrorAction SilentlyContinue)) {
+    foreach ($proc in (Get-Process -Name 'Zalo' -ErrorAction SilentlyContinue)) {
         $procPath = $null
         try { $procPath = $proc.Path } catch {}
         if ($procPath) {
             if ($procPath.StartsWith($normRoot, [StringComparison]::OrdinalIgnoreCase)) {
                 $matched += $proc
             }
-        } elseif ($isDefaultRoot) {
-            $matched += $proc
         }
     }
     return $matched
@@ -764,23 +761,47 @@ function Stop-ZaloAndWaitForUnlock([string]$Root, [string]$LockTargetPath, [bool
             throw 'Tệp app.asar vẫn đang bị tiến trình khác giữ khóa.'
         }
     }
-    $normRoot = ([IO.Path]::GetFullPath($Root)).TrimEnd('\') + '\'
-    $defaultRoot = ([IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Programs\Zalo'))).TrimEnd('\') + '\'
-    if ([string]::Equals($normRoot, $defaultRoot, [StringComparison]::OrdinalIgnoreCase)) {
-        $cookieDb = Join-Path $env:APPDATA 'ZaloData\Partitions\zalo\Network\Cookies'
-        if (Test-Path -LiteralPath $cookieDb -PathType Leaf) {
-            for ($i = 0; $i -lt 15; $i++) {
-                try {
-                    $cfs = [IO.File]::Open($cookieDb, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-                    $cfs.Dispose()
-                    break
-                } catch {
-                    Start-Sleep -Milliseconds 200
-                }
-            }
-        }
-    }
     return $true
+}
+
+function Restore-DirectoryChanges {
+    $restoreFailed = $false
+    if ($removedZaDarkDir -and (Test-Path -LiteralPath $backupZaDarkDir)) {
+        try { Copy-Item -LiteralPath $backupZaDarkDir -Destination $zaDarkDirPath -Recurse -Force } catch { $restoreFailed = $true }
+    }
+    if ($removedCustomDir -and (Test-Path -LiteralPath $backupCustomDir)) {
+        try { Copy-Item -LiteralPath $backupCustomDir -Destination $customDirPath -Recurse -Force } catch { $restoreFailed = $true }
+    }
+    for ($i = $applied.Count - 1; $i -ge 0; $i--) {
+        $relative = $applied[$i]
+        $target = Join-Path $appPath $relative
+        try {
+            if ($newFiles.Contains($relative)) { [IO.File]::Delete($target) }
+            else { [IO.File]::Copy((Join-Path $original $relative), $target, $true) }
+        } catch { $restoreFailed = $true }
+    }
+    if ($restoreFailed) { throw "Thao tác lỗi và chưa khôi phục đủ tệp. Bản sao: $backup" }
+}
+
+function Wait-ZaloWindow([string]$Root, [string]$Ver) {
+    $target = Join-Path $Root "Zalo-$Ver\Zalo.exe"
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $stable = 0
+    $lastId = 0
+    while ($timer.Elapsed.TotalSeconds -lt 45) {
+        $window = Get-ZaloProcessesForRoot $Root | Where-Object {
+            $_.Path -eq $target -and $_.MainWindowHandle -ne 0 -and $_.Responding
+        } | Select-Object -First 1
+        if (!$window) {
+            $stable = 0
+        } else {
+            if ($lastId -ne $window.Id) { $stable = 0 }
+            $lastId = $window.Id
+            if ((++$stable) -ge 6) { return $true }
+        }
+        Start-Sleep -Seconds 1
+    }
+    return $false
 }
 
 function Start-ZaloApp([string]$Root, [string]$Ver) {
@@ -791,7 +812,7 @@ function Start-ZaloApp([string]$Root, [string]$Ver) {
     )) {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) {
             Start-Process -FilePath $candidate -WorkingDirectory (Split-Path -Parent $candidate) | Out-Null
-            return $true
+            return (Wait-ZaloWindow $Root $Ver)
         }
     }
     return $false
@@ -910,6 +931,15 @@ try {
 
     if ($metadata.name -ne 'Zalo' -or $metadata.version -ne $version -or $metadata.main -ne 'bootstrap.js') {
         throw 'Thông tin phiên bản hoặc tệp khởi động Zalo không khớp.'
+    }
+
+    # Exact original archives that did not open a window during live tests.
+    # Never block removal or assume other builds of the same version are affected.
+    if (!$Uninstall -and $isPackedAsar -and (Get-Sha256 $appPath) -cin @(
+        'XLvZkbjIcO8itkxgm4E9ln5PRq7imziiGMZgnjQFbWk=',
+        'RCE75ipP0eMmq1Lb3bMz1NNe2JflZtWlExjCilkwYcg='
+    )) {
+        throw "Dừng trước khi sửa tệp. Zalo $version với bản app.asar này không mở được sau khi tích hợp ZaDark 26.4."
     }
 
     $zaDarkVersion = if ($indexText -match 'data-zadark-version="([^"]+)"') { $Matches[1] } else { '' }
@@ -1106,7 +1136,10 @@ try {
 
         if (!$workingMain.Contains($require)) {
             $newline = if ($workingMain.Contains("`r`n")) { "`r`n" } else { "`n" }
-            $workingMain = $require + $newline + $workingMain
+            # Run only in the primary instance, after Zalo's bootstrap checks.
+            $anchor = "require('./main-dist/main');"
+            if (!$workingMain.Contains($anchor)) { throw 'Không tìm thấy điểm nạp main của Zalo.' }
+            $workingMain = $workingMain.Replace($anchor, $require + $newline + '    ' + $anchor)
         }
         if ($workingMain -cne $mainText) {
             $textChanges['bootstrap.js'] = $workingMain
@@ -1151,13 +1184,13 @@ try {
         if ($CheckOnly) {
             $zaDarkNote = if ($installBundledZaDark) { "ZaDark $zaDarkVersion (cài kèm tự động)" } else { "ZaDark $zaDarkVersion" }
             $engineNote = if ($nodeExe) { 'Node.js' } elseif ($isPackedAsar) { '.NET tích hợp' } else { 'Thư mục trực tiếp' }
-            Write-Host "Tương thích: Zalo $version + $zaDarkNote (định dạng: $formatLabel, xử lý: $engineNote)"
+            Write-Host "Kiểm tra cấu trúc, chưa thử khởi động: Zalo $version + $zaDarkNote (định dạng: $formatLabel, xử lý: $engineNote)"
             Write-Host "Số tệp cần cập nhật: $totalUpdateCount"
             return
         }
         if ($totalUpdateCount -eq 0) {
             Write-StepItem '[OK]' 'Tất cả thành phần đã ở phiên bản mới nhất.'
-            Write-Host "Tương thích: Zalo $version + ZaDark $zaDarkVersion (định dạng: $formatLabel)"
+            Write-Host "Kiểm tra cấu trúc, chưa thử khởi động: Zalo $version + ZaDark $zaDarkVersion (định dạng: $formatLabel)"
             Write-Host 'ZaDark CuongTQ đã được cài đúng phiên bản này.'
             return
         }
@@ -1190,7 +1223,9 @@ try {
     if ($isPackedAsar) {
         Write-StepHeader 3 5 'Sao lưu tệp app.asar gốc...'
         $backupAsar = Join-Path $original 'app.asar'
+        $originalHash = Get-Sha256 $appPath
         [IO.File]::Copy($appPath, $backupAsar, $true)
+        if ((Get-Sha256 $backupAsar) -cne $originalHash) { throw 'Bản sao không khớp. Dừng cài đặt.' }
         Write-StepItem '[OK]' "Đã sao lưu tại: $backupAsar"
         Write-StepHeader 4 5 $(if ($Uninstall) { 'Đóng gói và gỡ bỏ khỏi app.asar...' } else { 'Đóng gói và áp dụng tệp mới vào app.asar...' })
         $manifest = [ordered]@{}
@@ -1224,6 +1259,8 @@ try {
         }
         Flush-ProgressLine
         Write-StepItem '[OK]' 'Đã đóng gói và kiểm chứng toàn vẹn app.asar'
+        $installedHash = Get-Sha256 $patchedAsar
+        if ((Get-Sha256 $appPath) -cne $originalHash) { throw 'Zalo đã cập nhật trong khi cài. Hãy thử lại.' }
         $zaloWasRunning = Stop-ZaloAndWaitForUnlock -Root $ZaloRoot -LockTargetPath $appPath -IsFile $true
         if ($zaloWasRunning) {
             Write-StepItem '[OK]' 'Đã đóng Zalo để áp dụng thay đổi'
@@ -1316,39 +1353,45 @@ try {
                 Write-StepItem '[OK]' 'Đã xóa thư mục pc-dist\zadark\'
             }
         } catch {
-            $restoreFailed = $false
-            if ($removedZaDarkDir -and (Test-Path -LiteralPath $backupZaDarkDir)) {
-                try { Copy-Item -LiteralPath $backupZaDarkDir -Destination $zaDarkDirPath -Recurse -Force } catch { $restoreFailed = $true }
-            }
-            if ($removedCustomDir -and (Test-Path -LiteralPath $backupCustomDir)) {
-                try { Copy-Item -LiteralPath $backupCustomDir -Destination $customDirPath -Recurse -Force } catch { $restoreFailed = $true }
-            }
-            for ($i = $applied.Count - 1; $i -ge 0; $i--) {
-                $relative = $applied[$i]
-                $target = Join-Path $appPath $relative
-                try {
-                    if ($newFiles.Contains($relative)) { [IO.File]::Delete($target) }
-                    else { [IO.File]::Copy((Join-Path $original $relative), $target, $true) }
-                } catch { $restoreFailed = $true }
-            }
-            if ($restoreFailed) { throw "Thao tác lỗi và chưa khôi phục đủ tệp. Bản sao: $backup" }
+            Restore-DirectoryChanges
             throw
         }
     }
 
-    Write-StepHeader 5 5 $(if ($Uninstall) { 'Hoàn tất gỡ cài đặt.' } else { 'Hoàn tất cài đặt.' })
-    $relaunched = $false
+    Write-StepHeader 5 5 'Kiểm tra khởi động Zalo'
     if (!$NoRelaunch) {
-        $relaunched = Start-ZaloApp $ZaloRoot $version
-        if ($relaunched) {
-            if ($zaloWasRunning) {
-                Write-StepItem '[OK]' 'Đã tự động mở lại Zalo để áp dụng thay đổi.'
-            } else {
-                Write-StepItem '[OK]' 'Đã tự động mở Zalo.'
+        try {
+            if (!(Start-ZaloApp $ZaloRoot $version)) { throw "Không thấy cửa sổ Zalo $version phản hồi ổn định." }
+            Write-StepItem '[OK]' "Zalo $version đã phản hồi ổn định."
+        } catch {
+            $reason = $_.Exception.Message
+            if (!$isPackedAsar) {
+                [void](Stop-ZaloAndWaitForUnlock -Root (Join-Path $ZaloRoot "Zalo-$version") -LockTargetPath $appPath -IsFile $false)
+                Restore-DirectoryChanges
+                if ($zaloWasRunning -and !(Get-ZaloProcessesForRoot $ZaloRoot)) { [void](Start-ZaloApp $ZaloRoot $version) }
+                throw "$reason Đã khôi phục các tệp trong thư mục. Bản sao: $backup"
             }
-        } else {
-            Write-StepItem '!' 'Không tìm thấy Zalo.exe để tự mở lại, hãy mở Zalo thủ công.'
+            if ((Get-Sha256 $backupAsar) -cne $originalHash -or (Get-Sha256 $appPath) -cne $installedHash) {
+                throw "$reason Tệp đã thay đổi, không ghi đè. Bản sao: $backup"
+            }
+            # An update may have started a different client. Never close it on rollback.
+            $versionRoot = Join-Path $ZaloRoot "Zalo-$version"
+            [void](Stop-ZaloAndWaitForUnlock -Root $versionRoot -LockTargetPath $appPath -IsFile $true)
+            $restore = Join-Path $staging 'restore.asar'
+            [IO.File]::Copy($backupAsar, $restore)
+            if ((Get-Sha256 $restore) -cne $originalHash -or (Get-Sha256 $appPath) -cne $installedHash) {
+                throw "Không thể xác minh trước khôi phục. Bản sao: $backup"
+            }
+            [IO.File]::Replace($restore, $appPath, (Join-Path $staging 'failed.asar'))
+            if ((Get-Sha256 $appPath) -cne $originalHash) { throw "Khôi phục không khớp. Bản sao: $backup" }
+            Write-StepItem '[OK]' 'Đã tự khôi phục app.asar và kiểm tra SHA-256.'
+            if ($zaloWasRunning -and !(Get-ZaloProcessesForRoot $ZaloRoot) -and !(Start-ZaloApp $ZaloRoot $version)) {
+                throw "$reason Đã khôi phục tệp gốc nhưng chưa xác nhận cửa sổ. Bản sao: $backup"
+            }
+            throw "$reason Đã khôi phục phiên bản trước. Bản sao: $backup"
         }
+    } else {
+        Write-StepItem '-' 'NoRelaunch: bỏ qua kiểm tra khởi động và tự khôi phục.'
     }
 
     if ($Uninstall) {
@@ -1366,6 +1409,7 @@ try {
         Write-Host "Đã cài Tiện ích CuongTQ cho Zalo $version (ZaDark $zaDarkVersion)."
     }
     Write-Host "Bản sao tệp chương trình: $backup"
+    if ($NoRelaunch) { return }
     foreach ($pruneRule in @(
         @{ Filter = 'CuongTQ-backup-*'; Keep = 2 },
         @{ Filter = 'CuongTQ-uninstall-backup-*'; Keep = 1 }
