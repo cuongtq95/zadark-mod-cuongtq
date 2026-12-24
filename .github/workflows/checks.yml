@@ -1,0 +1,35 @@
+name: Project checks
+on:
+  push:
+    branches: [main, ci/project-checks]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check JavaScript
+        run: git ls-files -z '*.js' | xargs -0 -n1 node --check
+      - name: Parse installer
+        shell: pwsh
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/Install.ps1).Path, [ref]$null, [ref]$errors)
+          if ($errors) { throw $errors }
+      - name: Test work export
+        run: |
+          node <<'JS'
+          const {buildWorkExport} = require('./payload/zadark-work-export.js')
+          const assert = require('node:assert/strict')
+          const now = Date.now()
+          const messages = [1,10,40,-1].map(d => ({time:now-d*86400000,key:String(d),row:{content:'Test'}}))
+          const data = {sources:[{id:'test',messages}],unreadableSources:[],failedRoots:[]}
+          for (const [days,count] of [[7,1],[14,2],[30,2],[90,3]]) assert.equal(buildWorkExport(data,['test'],{days,now}).conversations[0].messages.length,count)
+          JS
