@@ -804,6 +804,107 @@ function Wait-ZaloWindow([string]$Root, [string]$Ver) {
     return $false
 }
 
+function Disable-ZaloAsarIntegrityFuse([string]$ZaloExePath) {
+    if (-not (Test-Path -LiteralPath $ZaloExePath -PathType Leaf)) {
+        return @{ Status = 'missing'; Path = $ZaloExePath }
+    }
+    $sentinel = [Text.Encoding]::ASCII.GetBytes('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX')
+    $asarFuseIndex = 4
+    $fuseDisableByte = [byte]0x30
+    $fuseEnableByte = [byte]0x31
+    $chunkSize = 1MB
+    $overlap = $sentinel.Length - 1
+    $buf = [byte[]]::new($chunkSize)
+    $tail = [byte[]]::new(0)
+    $positions = [System.Collections.Generic.List[long]]::new()
+
+    $fs = [IO.File]::Open($ZaloExePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        $fileSize = $fs.Length
+        $filePos = [long]0
+        while ($filePos -lt $fileSize) {
+            $bytesRead = $fs.Read($buf, 0, $chunkSize)
+            if ($bytesRead -le 0) { break }
+            $hayLen = $tail.Length + $bytesRead
+            $hay = [byte[]]::new($hayLen)
+            if ($tail.Length -gt 0) { [Buffer]::BlockCopy($tail, 0, $hay, 0, $tail.Length) }
+            [Buffer]::BlockCopy($buf, 0, $hay, $tail.Length, $bytesRead)
+
+            $searchFrom = 0
+            $limit = $hayLen - $sentinel.Length
+            while ($searchFrom -le $limit) {
+                $i = [Array]::IndexOf($hay, $sentinel[0], $searchFrom, ($limit - $searchFrom + 1))
+                if ($i -lt 0) { break }
+                $matched = $true
+                for ($j = 1; $j -lt $sentinel.Length; $j++) {
+                    if ($hay[$i + $j] -ne $sentinel[$j]) { $matched = $false; break }
+                }
+                if ($matched) {
+                    $sentinelOffset = $filePos - $tail.Length + $i
+                    $hdrPos = $sentinelOffset + $sentinel.Length
+                    if (($hdrPos + 2) -le $fileSize) {
+                        $savedPos = $fs.Position
+                        $hdr = [byte[]]::new(2)
+                        [void]$fs.Seek($hdrPos, [IO.SeekOrigin]::Begin)
+                        [void]$fs.Read($hdr, 0, 2)
+                        [void]$fs.Seek($savedPos, [IO.SeekOrigin]::Begin)
+                        $wireLen = [int]$hdr[1]
+                        $fusePos = $hdrPos + 2 + $asarFuseIndex
+                        if ($wireLen -gt $asarFuseIndex -and $fusePos -lt $fileSize) {
+                            $positions.Add($fusePos)
+                        }
+                    }
+                }
+                $searchFrom = $i + 1
+            }
+
+            $tailLen = [Math]::Min($overlap, $hayLen)
+            $tail = [byte[]]::new($tailLen)
+            [Buffer]::BlockCopy($hay, $hayLen - $tailLen, $tail, 0, $tailLen)
+            $filePos += $bytesRead
+        }
+    } finally {
+        $fs.Dispose()
+    }
+
+    if ($positions.Count -eq 0) {
+        return @{ Status = 'not_found'; Path = $ZaloExePath }
+    }
+
+    $needsUpdate = [System.Collections.Generic.List[long]]::new()
+    $rf = [IO.File]::Open($ZaloExePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        foreach ($pos in $positions) {
+            [void]$rf.Seek($pos, [IO.SeekOrigin]::Begin)
+            $b = $rf.ReadByte()
+            if ($b -eq $fuseEnableByte) { $needsUpdate.Add($pos) }
+        }
+    } finally {
+        $rf.Dispose()
+    }
+
+    if ($needsUpdate.Count -eq 0) {
+        return @{ Status = 'already_disabled'; Path = $ZaloExePath; Positions = $positions.Count }
+    }
+
+    $bakPath = "$ZaloExePath.bak"
+    if (-not (Test-Path -LiteralPath $bakPath -PathType Leaf)) {
+        [IO.File]::Copy($ZaloExePath, $bakPath, $false)
+    }
+
+    $wf = [IO.File]::Open($ZaloExePath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Read)
+    try {
+        foreach ($pos in $needsUpdate) {
+            [void]$wf.Seek($pos, [IO.SeekOrigin]::Begin)
+            $wf.WriteByte($fuseDisableByte)
+        }
+    } finally {
+        $wf.Dispose()
+    }
+
+    return @{ Status = 'disabled'; Path = $ZaloExePath; Backup = $bakPath; Count = $needsUpdate.Count }
+}
+
 function Start-ZaloApp([string]$Root, [string]$Ver) {
     Start-Sleep -Milliseconds 500
     foreach ($candidate in @(
@@ -1270,6 +1371,23 @@ try {
         try {
             [IO.File]::Replace($patchedAsar, $appPath, (Join-Path $staging 'app.asar.previous'))
             Write-StepItem '[OK]' $(if ($Uninstall -and $RemoveZaDark) { 'Đã gỡ Tiện ích CuongTQ và ZaDark gốc khỏi app.asar' } elseif ($Uninstall) { 'Đã gỡ Tiện ích CuongTQ khỏi app.asar' } else { 'Đã áp dụng app.asar mới' })
+            if (-not $Uninstall) {
+                $versionExePath = Join-Path $ZaloRoot "Zalo-$version\Zalo.exe"
+                if (Test-Path -LiteralPath $versionExePath -PathType Leaf) {
+                    $fuseRes = Disable-ZaloAsarIntegrityFuse -ZaloExePath $versionExePath
+                    switch ($fuseRes.Status) {
+                        'disabled' {
+                            Write-StepItem '[OK]' "Đã tắt kiểm tra ASAR integrity trong Zalo.exe (backup: $($fuseRes.Backup))"
+                        }
+                        'already_disabled' {
+                            Write-StepItem '-' 'ASAR integrity trong Zalo.exe đã được tắt sẵn'
+                        }
+                        'not_found' {
+                            Write-StepItem '-' 'Không tìm thấy Electron fuse wire trong Zalo.exe (bản cũ)'
+                        }
+                    }
+                }
+            }
         } catch {
             try {
                 [IO.File]::Copy($backupAsar, $appPath, $true)
