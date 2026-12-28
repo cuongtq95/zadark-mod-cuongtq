@@ -1034,15 +1034,6 @@ try {
         throw 'Thông tin phiên bản hoặc tệp khởi động Zalo không khớp.'
     }
 
-    # Exact original archives that did not open a window during live tests.
-    # Never block removal or assume other builds of the same version are affected.
-    if (!$Uninstall -and $isPackedAsar -and (Get-Sha256 $appPath) -cin @(
-        'XLvZkbjIcO8itkxgm4E9ln5PRq7imziiGMZgnjQFbWk=',
-        'RCE75ipP0eMmq1Lb3bMz1NNe2JflZtWlExjCilkwYcg='
-    )) {
-        throw "Dừng trước khi sửa tệp. Zalo $version với bản app.asar này không mở được sau khi tích hợp ZaDark 26.4."
-    }
-
     $zaDarkVersion = if ($indexText -match 'data-zadark-version="([^"]+)"') { $Matches[1] } else { '' }
     $hasFullZaDark = (
         ![string]::IsNullOrEmpty($zaDarkVersion) -and
